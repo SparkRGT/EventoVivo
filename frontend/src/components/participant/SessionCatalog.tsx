@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { Session, Reservation } from '../../types';
+import { freeSlots, useAgendaSessions } from '../../data/agendaStorage';
 import { 
   Clock, 
   MapPin, 
@@ -12,24 +13,26 @@ import {
 } from 'lucide-react';
 
 interface SessionCatalogProps {
-  sessions: Session[];
-  reservations: Reservation[];
-  onReserve: (session: Session) => void;
-  onJoinWaitlist: (session: Session) => void;
+  sessions?: Session[];
+  reservations?: Reservation[];
+  onReserve?: (session: Session) => void;
+  onJoinWaitlist?: (session: Session) => void;
 }
 
 export const SessionCatalog: React.FC<SessionCatalogProps> = ({
   sessions,
-  reservations,
+  reservations = [],
   onReserve,
   onJoinWaitlist,
 }) => {
+  const storedSessions = useAgendaSessions();
+  const agenda = sessions ?? storedSessions;
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
 
-  const categories = ['all', ...Array.from(new Set(sessions.map((s) => s.category)))];
+  const categories = ['all', ...Array.from(new Set(agenda.map((s) => s.category)))];
 
-  const filteredSessions = sessions.filter((session) => {
+  const filteredSessions = agenda.filter((session) => {
     const matchesSearch =
       session.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
       session.speaker.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -93,11 +96,12 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({
       {/* Sessions Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {filteredSessions.map((session) => {
-          const reservedPercent = Math.min(
-            100,
-            Math.round((session.reservedCount / session.capacity) * 100)
-          );
-          const isFull = session.reservedCount >= session.capacity;
+          const available = freeSlots(session);
+          const isFull = available === 0;
+          const reservedPercent =
+            session.capacity > 0
+              ? Math.min(100, Math.round((session.reservedCount / session.capacity) * 100))
+              : 100;
           const userReservation = reservations.find((r) => r.sessionId === session.id);
 
           return (
@@ -125,7 +129,7 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({
                     </span>
                   ) : isFull ? (
                     <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-red-50 text-red-600 border border-red-200">
-                      Aforo Completo
+                      Cupo lleno
                     </span>
                   ) : (
                     <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -172,7 +176,7 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({
                   <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
                     <div
                       className={`h-full transition-all duration-300 ${
-                        reservedPercent >= 100
+                        isFull
                           ? 'bg-rose-500'
                           : reservedPercent > 80
                           ? 'bg-amber-500'
@@ -181,6 +185,13 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({
                       style={{ width: `${reservedPercent}%` }}
                     />
                   </div>
+                  <p
+                    className={`text-[11px] mt-1.5 font-semibold ${
+                      isFull ? 'text-rose-600' : 'text-indigo-600'
+                    }`}
+                  >
+                    {isFull ? 'Cupo lleno' : `Plazas libres: ${available}`}
+                  </p>
                   {session.waitlistCount > 0 && (
                     <p className="text-[11px] text-amber-600 mt-1 flex items-center gap-1">
                       <AlertTriangle className="w-3 h-3" />
@@ -191,32 +202,34 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({
               </div>
 
               {/* Action Button */}
-              <div className="pt-4 mt-3 border-t border-slate-100 flex items-center justify-end">
-                {userReservation ? (
-                  <button
-                    disabled
-                    className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-slate-100 text-slate-500 cursor-not-allowed"
-                  >
-                    Ya estás inscrito en esta sesión
-                  </button>
-                ) : isFull ? (
-                  <button
-                    onClick={() => onJoinWaitlist(session)}
-                    className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-                  >
-                    <span>Unirme a Lista de Espera</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => onReserve(session)}
-                    className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-                  >
-                    <span>Reservar Mi Cupo</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
+              {(onReserve || onJoinWaitlist) && (
+                <div className="pt-4 mt-3 border-t border-slate-100 flex items-center justify-end">
+                  {userReservation ? (
+                    <button
+                      disabled
+                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-slate-100 text-slate-500 cursor-not-allowed"
+                    >
+                      Ya estás inscrito en esta sesión
+                    </button>
+                  ) : isFull ? (
+                    <button
+                      onClick={() => onJoinWaitlist?.(session)}
+                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      <span>Unirme a Lista de Espera</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => onReserve?.(session)}
+                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      <span>Reservar Mi Cupo</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

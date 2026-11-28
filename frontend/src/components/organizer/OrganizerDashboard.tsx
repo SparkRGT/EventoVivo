@@ -1,5 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import type { SessionItem, QRScanAccess, RealtimeMetrics } from '../../types/organizer';
+import {
+  DEFAULT_SESSIONS,
+  publishSessionsUpdated,
+  STORAGE_KEY_SESSIONS,
+} from '../../data/agendaStorage';
 import { CreateSessionModal } from './CreateSessionModal';
 import { 
   Calendar, 
@@ -18,44 +23,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 
-const STORAGE_KEY_SESSIONS = 'eventovivo_organizer_sessions';
 const STORAGE_KEY_SCANS = 'eventovivo_recent_scans';
-
-const DEFAULT_SESSIONS: SessionItem[] = [
-  {
-    id: 'ses-01',
-    name: 'Hackatón 2026-2',
-    startTime: '14:00',
-    endTime: '15:30',
-    date: '2026-11-18',
-    location: 'Manabí',
-    capacity: 30,
-    reserved: 30,
-    status: 'lleno',
-  },
-  {
-    id: 'ses-02',
-    name: 'Hackatón 2026-2',
-    startTime: '16:00',
-    endTime: '17:30',
-    date: '2026-11-18',
-    location: 'Software 2',
-    capacity: 30,
-    reserved: 30,
-    status: 'lleno',
-  },
-  {
-    id: 'ses-03',
-    name: 'Hackatón 2026-2',
-    startTime: '09:00',
-    endTime: '10:30',
-    date: '2026-11-18',
-    location: 'Manabí',
-    capacity: 30,
-    reserved: 30,
-    status: 'normal',
-  },
-];
 
 const DEFAULT_SCANS: QRScanAccess[] = [
   {
@@ -121,6 +89,7 @@ export const OrganizerDashboard: React.FC = () => {
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(sessions));
+      publishSessionsUpdated();
     } catch (err) {
       console.error('Error saving sessions to localStorage:', err);
     }
