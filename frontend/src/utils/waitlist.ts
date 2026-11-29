@@ -15,10 +15,11 @@ export function joinWaitlist(queue: WaitEntry[], attendeeId: string): JoinResult
   return { ok: true, queue: [...queue, { attendeeId, position }], position };
 }
 
+function renumber(queue: WaitEntry[]): WaitEntry[] {
+  return queue.map((e, i) => ({ ...e, position: i + 1 }));
+}
+
 export function promoteNext(queue: WaitEntry[]) {
   const [promoted, ...rest] = queue;
-  return {
-    promoted,
-    queue: rest.map((e, i) => ({ ...e, position: i + 1 })),
-  };
+  return { promoted, queue: renumber(rest) };
 }
