@@ -27,6 +27,12 @@ export function timeToMinutes(timeStr: string): number {
  * 2. Rechaza franjas horarias inválidas (inicio >= fin, o duración < 15 min)
  * 3. Valida choque / solapamiento horario en la misma ubicación física
  */
+export function validarFecha(date: string): string | undefined {
+  if (!date || date.trim().length === 0) {
+    return 'La fecha de la sesión es obligatoria.';
+  }
+  return undefined;
+}
 export function validateSessionUS00(
   data: {
     name: string;
@@ -60,9 +66,8 @@ export function validateSessionUS00(
   }
 
   // 4. Validación de Franja Horaria (Regla obligatoria US-00)
-  if (!data.date) {
-  errors.date = 'La fecha de la sesión es obligatoria.';
-}
+  const errorFecha = validarFecha(data.date);
+if (errorFecha) errors.date = errorFecha;
   if (!data.startTime || !data.endTime) {
     errors.time = 'Debes especificar tanto la hora de inicio como la de finalización.';
   } else {
