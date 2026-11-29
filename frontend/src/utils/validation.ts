@@ -61,8 +61,8 @@ export function validateSessionUS00(
 
   // 4. Validación de Franja Horaria (Regla obligatoria US-00)
   if (!data.date) {
-    errors.date = 'La fecha de la sesión es obligatoria.';
-  }
+  errors.date = 'La fecha de la sesión es obligatoria.';
+}
   if (!data.startTime || !data.endTime) {
     errors.time = 'Debes especificar tanto la hora de inicio como la de finalización.';
   } else {
