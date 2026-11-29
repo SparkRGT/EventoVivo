@@ -39,6 +39,28 @@ export const DEFAULT_SESSIONS: SessionItem[] = [
     reserved: 30,
     status: 'normal',
   },
+  {
+    id: 'ses-04',
+    name: 'Taller TDD: pruebas unitarias en verde',
+    startTime: '09:00',
+    endTime: '10:30',
+    date: '2026-11-19',
+    location: 'Lab de Software 1',
+    capacity: 20,
+    reserved: 19,
+    status: 'normal',
+  },
+  {
+    id: 'ses-05',
+    name: 'Charla: Arquitectura limpia aplicada',
+    startTime: '10:00',
+    endTime: '11:30',
+    date: '2026-11-19',
+    location: 'Auditorio Principal',
+    capacity: 40,
+    reserved: 12,
+    status: 'normal',
+  },
 ];
 
 function isSessionItem(value: unknown): value is SessionItem {

@@ -30,6 +30,17 @@ export interface Reservation {
   qrCodeToken: string;
 }
 
+export interface Enrollment {
+  id: string;
+  sessionId: string;
+  sessionName: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  location: string;
+  enrolledAt: string;
+}
+
 export interface AttendeeProfile {
   id: string;
   fullName: string;
