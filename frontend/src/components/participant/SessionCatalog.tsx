@@ -1,36 +1,53 @@
-import React, { useState } from 'react';
-import type { Session, Reservation } from '../../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import type { Session } from '../../types';
 import { freeSlots, useAgendaSessions } from '../../data/agendaStorage';
-import { 
-  Clock, 
-  MapPin, 
-  User, 
-  Users, 
-  Search, 
-  CheckCircle2, 
+import { enrollInSession, useEnrollments } from '../../data/enrollmentStorage';
+import { findScheduleConflict } from '../../utils/enrollmentValidation';
+import {
+  Clock,
+  MapPin,
+  User,
+  Users,
+  Search,
+  CheckCircle2,
   AlertTriangle,
-  ArrowRight
+  ArrowRight,
+  CalendarCheck,
+  ShieldAlert,
 } from 'lucide-react';
 
 interface SessionCatalogProps {
   sessions?: Session[];
-  reservations?: Reservation[];
-  onReserve?: (session: Session) => void;
-  onJoinWaitlist?: (session: Session) => void;
 }
 
-export const SessionCatalog: React.FC<SessionCatalogProps> = ({
-  sessions,
-  reservations = [],
-  onReserve,
-  onJoinWaitlist,
-}) => {
+type Feedback = { tone: 'success' | 'error'; message: string };
+
+function formatDate(date: string): string {
+  const [year, month, day] = date.split('-');
+  return year && month && day ? `${day}/${month}/${year}` : date;
+}
+
+export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
   const storedSessions = useAgendaSessions();
   const agenda = sessions ?? storedSessions;
+  const enrollments = useEnrollments();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [processingId, setProcessingId] = useState<string | null>(null);
 
   const categories = ['all', ...Array.from(new Set(agenda.map((s) => s.category)))];
+
+  const enrolledSessionIds = useMemo(
+    () => new Set(enrollments.map((enrollment) => enrollment.sessionId)),
+    [enrollments]
+  );
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
 
   const filteredSessions = agenda.filter((session) => {
     const matchesSearch =
@@ -41,6 +58,17 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({
     return matchesSearch && matchesCategory;
   });
 
+  // US-02: la inscripción se resuelve en una sección crítica atómica.
+  const handleEnroll = (session: Session) => {
+    setProcessingId(session.id);
+    try {
+      const result = enrollInSession(session.id);
+      setFeedback({ tone: result.success ? 'success' : 'error', message: result.message });
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Banner with Architecture Notes */}
@@ -48,19 +76,92 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800">
-              Reglas de Negocio
+              US-02 · Reglas de Negocio
             </span>
             <h3 className="font-semibold text-slate-800 text-sm">
-              Control de Concurrencia y Choques Horarios
+              Inscripción con aforo límite y control de choques horarios
             </h3>
           </div>
           <p className="text-xs text-slate-600 max-w-2xl">
-            El sistema previene reservas simultáneas en el mismo bloque horario y gestiona el aforo con bloqueos a nivel de fila y cola de espera FIFO.
+            Cada inscripción valida el aforo disponible y bloquea cruces con otras sesiones ya
+            confirmadas. La última plaza se asigna una sola vez: si otro participante la toma
+            primero, el sistema rechaza la inscripción en lugar de sobrevender el cupo.
           </p>
         </div>
         <div className="text-xs font-mono text-slate-500 bg-white/80 px-3 py-1.5 rounded-lg border border-slate-200">
           Estado: Simulación Local SPA
         </div>
+      </div>
+
+      {/* Feedback Banner */}
+      {feedback && (
+        <div
+          role="status"
+          className={`p-3 rounded-2xl text-xs flex items-start justify-between gap-3 border shadow-xs ${
+            feedback.tone === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <div className="flex items-start gap-2 font-medium">
+            {feedback.tone === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            )}
+            <span>{feedback.message}</span>
+          </div>
+          <button
+            onClick={() => setFeedback(null)}
+            aria-label="Cerrar aviso"
+            className="font-bold px-1 cursor-pointer opacity-70 hover:opacity-100"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* My Enrollments (US-02) */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-800 flex items-center gap-2">
+            <CalendarCheck className="w-4 h-4 text-emerald-600" />
+            <span>Mis inscripciones ({enrollments.length})</span>
+          </h3>
+          <span className="text-[11px] font-mono text-slate-400">
+            Persistencia local · participantes
+          </span>
+        </div>
+
+        {enrollments.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            Todavía no tienes inscripciones. Reserva una plaza en cualquier sesión con cupo
+            disponible.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {enrollments.map((enrollment) => (
+              <div
+                key={enrollment.id}
+                className="border border-emerald-200 bg-emerald-50/50 rounded-xl p-3 text-xs space-y-1"
+              >
+                <p className="font-semibold text-slate-800 leading-snug">
+                  {enrollment.sessionName}
+                </p>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600">
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5 text-slate-400" />
+                    {formatDate(enrollment.date)} · {enrollment.startTime} - {enrollment.endTime}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                    {enrollment.location}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Search and Filters */}
@@ -94,117 +195,128 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({
       </div>
 
       {/* Sessions Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {filteredSessions.map((session) => {
-          const available = freeSlots(session);
-          const isFull = available === 0;
-          const reservedPercent =
-            session.capacity > 0
-              ? Math.min(100, Math.round((session.reservedCount / session.capacity) * 100))
-              : 100;
-          const userReservation = reservations.find((r) => r.sessionId === session.id);
+      {filteredSessions.length === 0 ? (
+        <div className="p-10 text-center bg-white border border-dashed border-slate-200 rounded-2xl">
+          <p className="text-sm text-slate-500">
+            No hay sesiones que coincidan con la búsqueda o el filtro seleccionado.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {filteredSessions.map((session) => {
+            const available = freeSlots(session);
+            const isFull = available === 0;
+            const reservedPercent =
+              session.capacity > 0
+                ? Math.min(100, Math.round((session.reservedCount / session.capacity) * 100))
+                : 100;
+            const isEnrolled = enrolledSessionIds.has(session.id);
+            const conflict = isEnrolled ? null : findScheduleConflict(session, enrollments);
 
-          return (
-            <div
-              key={session.id}
-              className="bg-white border border-slate-200 rounded-2xl p-5 hover:shadow-md transition-shadow flex flex-col justify-between"
-            >
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-md border border-indigo-100">
-                    {session.category}
-                  </span>
-                  {userReservation ? (
-                    <span
-                      className={`text-xs px-2.5 py-0.5 rounded-full font-medium inline-flex items-center gap-1 ${
-                        userReservation.status === 'confirmed'
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-amber-50 text-amber-700 border border-amber-200'
+            return (
+              <div
+                key={session.id}
+                className="bg-white border border-slate-200 rounded-2xl p-5 hover:shadow-md transition-shadow flex flex-col justify-between"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-md border border-indigo-100">
+                      {session.category}
+                    </span>
+                    {isEnrolled ? (
+                      <span className="text-xs px-2.5 py-0.5 rounded-full font-medium inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Inscrito
+                      </span>
+                    ) : isFull ? (
+                      <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-red-50 text-red-600 border border-red-200">
+                        Cupo lleno
+                      </span>
+                    ) : (
+                      <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        Cupos Disponibles
+                      </span>
+                    )}
+                  </div>
+
+                  <h4 className="font-semibold text-slate-900 text-base leading-snug">
+                    {session.title}
+                  </h4>
+
+                  <p className="text-xs text-slate-600 line-clamp-2">{session.description}</p>
+
+                  <div className="space-y-1.5 pt-1 text-xs text-slate-600">
+                    <div className="flex items-center gap-2">
+                      <User className="w-3.5 h-3.5 text-slate-400" />
+                      <span>
+                        <strong className="text-slate-700">{session.speaker}</strong> ·{' '}
+                        {session.speakerRole}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-slate-400" />
+                        <span>
+                          {formatDate(session.date)} · {session.startTime} - {session.endTime}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                        <span>{session.room}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Capacity Bar */}
+                  <div className="pt-2">
+                    <div className="flex justify-between items-center text-xs text-slate-500 mb-1">
+                      <span className="flex items-center gap-1">
+                        <Users className="w-3.5 h-3.5" /> Aforo: {session.reservedCount} /{' '}
+                        {session.capacity}
+                      </span>
+                      <span className="font-mono">{reservedPercent}%</span>
+                    </div>
+                    <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          isFull
+                            ? 'bg-rose-500'
+                            : reservedPercent > 80
+                              ? 'bg-amber-500'
+                              : 'bg-indigo-600'
+                        }`}
+                        style={{ width: `${reservedPercent}%` }}
+                      />
+                    </div>
+                    <p
+                      className={`text-[11px] mt-1.5 font-semibold ${
+                        isFull ? 'text-rose-600' : 'text-indigo-600'
                       }`}
                     >
-                      <CheckCircle2 className="w-3 h-3" />
-                      {userReservation.status === 'confirmed'
-                        ? 'Confirmado'
-                        : `En Cola #${userReservation.waitlistPosition}`}
-                    </span>
-                  ) : isFull ? (
-                    <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-red-50 text-red-600 border border-red-200">
-                      Cupo lleno
-                    </span>
-                  ) : (
-                    <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      Cupos Disponibles
-                    </span>
-                  )}
-                </div>
-
-                <h4 className="font-semibold text-slate-900 text-base leading-snug">
-                  {session.title}
-                </h4>
-
-                <p className="text-xs text-slate-600 line-clamp-2">
-                  {session.description}
-                </p>
-
-                <div className="space-y-1.5 pt-1 text-xs text-slate-600">
-                  <div className="flex items-center gap-2">
-                    <User className="w-3.5 h-3.5 text-slate-400" />
-                    <span>
-                      <strong className="text-slate-700">{session.speaker}</strong> · {session.speakerRole}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <div className="flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-slate-400" />
-                      <span>{session.startTime} - {session.endTime}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                      <span>{session.room}</span>
-                    </div>
+                      {isFull ? 'Cupo lleno' : `Plazas libres: ${available}`}
+                    </p>
+                    {session.waitlistCount > 0 && (
+                      <p className="text-[11px] text-amber-600 mt-1 flex items-center gap-1">
+                        <AlertTriangle className="w-3 h-3" />
+                        {session.waitlistCount} personas en lista de espera
+                      </p>
+                    )}
                   </div>
                 </div>
 
-                {/* Capacity Bar */}
-                <div className="pt-2">
-                  <div className="flex justify-between items-center text-xs text-slate-500 mb-1">
-                    <span className="flex items-center gap-1">
-                      <Users className="w-3.5 h-3.5" /> Aforo: {session.reservedCount} / {session.capacity}
-                    </span>
-                    <span className="font-mono">{reservedPercent}%</span>
-                  </div>
-                  <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-300 ${
-                        isFull
-                          ? 'bg-rose-500'
-                          : reservedPercent > 80
-                          ? 'bg-amber-500'
-                          : 'bg-indigo-600'
-                      }`}
-                      style={{ width: `${reservedPercent}%` }}
-                    />
-                  </div>
-                  <p
-                    className={`text-[11px] mt-1.5 font-semibold ${
-                      isFull ? 'text-rose-600' : 'text-indigo-600'
-                    }`}
-                  >
-                    {isFull ? 'Cupo lleno' : `Plazas libres: ${available}`}
-                  </p>
-                  {session.waitlistCount > 0 && (
-                    <p className="text-[11px] text-amber-600 mt-1 flex items-center gap-1">
-                      <AlertTriangle className="w-3 h-3" />
-                      {session.waitlistCount} personas en lista de espera
+                {/* Action Button */}
+                <div className="pt-4 mt-3 border-t border-slate-100 space-y-2">
+                  {conflict && (
+                    <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        Choque horario con «{conflict.sessionName}» ({conflict.startTime} -{' '}
+                        {conflict.endTime}).
+                      </span>
                     </p>
                   )}
-                </div>
-              </div>
 
-              {/* Action Button */}
-              {(onReserve || onJoinWaitlist) && (
-                <div className="pt-4 mt-3 border-t border-slate-100 flex items-center justify-end">
-                  {userReservation ? (
+                  {isEnrolled ? (
                     <button
                       disabled
                       className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-slate-100 text-slate-500 cursor-not-allowed"
@@ -213,27 +325,27 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({
                     </button>
                   ) : isFull ? (
                     <button
-                      onClick={() => onJoinWaitlist?.(session)}
-                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                      disabled
+                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-slate-100 text-slate-500 cursor-not-allowed"
                     >
-                      <span>Unirme a Lista de Espera</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
+                      Aforo límite alcanzado
                     </button>
                   ) : (
                     <button
-                      onClick={() => onReserve?.(session)}
-                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                      onClick={() => handleEnroll(session)}
+                      disabled={processingId === session.id}
+                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 disabled:cursor-not-allowed text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
                     >
-                      <span>Reservar Mi Cupo</span>
+                      <span>{processingId === session.id ? 'Validando…' : 'Reservar Mi Cupo'}</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };
