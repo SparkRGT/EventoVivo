@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { QRScanResult, AttendeeProfile } from '../../types';
+import type { QRScanResult } from '../../types';
 import { 
   ScanLine, 
   CheckCircle2, 
@@ -12,74 +12,30 @@ import {
 } from 'lucide-react';
 
 interface QRScannerViewProps {
-  attendee: AttendeeProfile;
   recentScans: QRScanResult[];
-  onRecordScan: (scan: QRScanResult) => void;
+  onScan: (token: string) => void;
+  demoToken?: string;
+  lastFeedback: QRScanResult | null;
 }
 
 export const QRScannerView: React.FC<QRScannerViewProps> = ({
-  attendee,
   recentScans,
-  onRecordScan,
+  onScan,
+  demoToken,
+  lastFeedback,
 }) => {
   const [manualToken, setManualToken] = useState('');
-  const [lastFeedback, setLastFeedback] = useState<QRScanResult | null>(null);
+  const feedback = lastFeedback;
 
-  const simulateScan = (type: 'valid' | 'duplicate' | 'invalid') => {
-    const now = new Date().toLocaleTimeString();
-    let result: QRScanResult;
-
-    if (type === 'valid') {
-      result = {
-        token: attendee.qrCredentialToken,
-        attendeeName: attendee.fullName,
-        sessionTitle: 'Acceso General · Check-in Puerta Principal',
-        status: 'valid',
-        scannedAt: now,
-        gatekeeper: 'Lector Móvil #01 (Staff)',
-      };
-    } else if (type === 'duplicate') {
-      result = {
-        token: attendee.qrCredentialToken,
-        attendeeName: attendee.fullName,
-        sessionTitle: 'Acceso General · Check-in Puerta Principal',
-        status: 'already_checked_in',
-        scannedAt: now,
-        gatekeeper: 'Lector Móvil #01 (Staff)',
-      };
-    } else {
-      result = {
-        token: 'INVALID-FORGED-TOKEN-ERR403',
-        attendeeName: 'Desconocido / Token No Encontrado',
-        sessionTitle: 'Acceso Denegado',
-        status: 'invalid_token',
-        scannedAt: now,
-        gatekeeper: 'Lector Móvil #01 (Staff)',
-      };
-    }
-
-    setLastFeedback(result);
-    onRecordScan(result);
-  };
+  const lastCredentialToken = recentScans.find(
+    (scan) => scan.status === 'valid' || scan.status === 'already_checked_in'
+  )?.token;
+  const duplicateToken = lastCredentialToken ?? demoToken ?? '';
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualToken.trim()) return;
-
-    const now = new Date().toLocaleTimeString();
-    const isKnown = manualToken.includes('EV-2026') || manualToken.includes(attendee.id);
-
-    const result: QRScanResult = {
-      token: manualToken,
-      attendeeName: isKnown ? attendee.fullName : 'Asistente Invitado',
-      sessionTitle: 'Control de Aforo Sala',
-      status: isKnown ? 'valid' : 'invalid_token',
-      scannedAt: now,
-      gatekeeper: 'Terminal Web QR',
-    };
-
-    setLastFeedback(result);
-    onRecordScan(result);
+    onScan(manualToken.trim());
     setManualToken('');
   };
 
@@ -131,21 +87,21 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button
-                onClick={() => simulateScan('valid')}
+                onClick={() => onScan(demoToken ?? '')}
                 className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Escanear Válido</span>
               </button>
               <button
-                onClick={() => simulateScan('duplicate')}
+                onClick={() => onScan(duplicateToken)}
                 className="px-3 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
               >
                 <Repeat className="w-3.5 h-3.5" />
                 <span>Simular Duplicado</span>
               </button>
               <button
-                onClick={() => simulateScan('invalid')}
+                onClick={() => onScan('FORGED-TOKEN-ERR403')}
                 className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
               >
                 <XCircle className="w-3.5 h-3.5" />
@@ -175,38 +131,38 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
         {/* Right Column: Scan Result Feedback & Audit Log */}
         <div className="lg:col-span-6 space-y-4">
           {/* Last Result Box */}
-          {lastFeedback ? (
+          {feedback ? (
             <div
               className={`p-5 rounded-2xl border transition-all ${
-                lastFeedback.status === 'valid'
+                feedback.status === 'valid'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                  : lastFeedback.status === 'already_checked_in'
+                  : feedback.status === 'already_checked_in'
                   ? 'bg-amber-50 border-amber-200 text-amber-950'
                   : 'bg-rose-50 border-rose-200 text-rose-950'
               }`}
             >
               <div className="flex items-start gap-3">
-                {lastFeedback.status === 'valid' && (
+                {feedback.status === 'valid' && (
                   <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
                 )}
-                {lastFeedback.status === 'already_checked_in' && (
+                {feedback.status === 'already_checked_in' && (
                   <AlertCircle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
                 )}
-                {lastFeedback.status === 'invalid_token' && (
+                {feedback.status === 'invalid_token' && (
                   <XCircle className="w-6 h-6 text-rose-600 shrink-0 mt-0.5" />
                 )}
 
                 <div className="space-y-1">
                   <h4 className="font-bold text-sm">
-                    {lastFeedback.status === 'valid' && 'Acceso Permitido · Check-in Exitoso'}
-                    {lastFeedback.status === 'already_checked_in' && 'Alerta: Credencial Ya Utilizada (Prevención Idempotente)'}
-                    {lastFeedback.status === 'invalid_token' && 'Acceso Denegado · Token Criptográfico Inválido'}
+                    {feedback.status === 'valid' && 'Acceso Permitido · Check-in Exitoso'}
+                    {feedback.status === 'already_checked_in' && 'Alerta: Credencial Ya Utilizada (Prevención Idempotente)'}
+                    {feedback.status === 'invalid_token' && 'Acceso Denegado · Token Criptográfico Inválido'}
                   </h4>
                   <p className="text-xs">
-                    Asistente: <strong>{lastFeedback.attendeeName}</strong>
+                    Asistente: <strong>{feedback.attendeeName}</strong>
                   </p>
                   <p className="text-[11px] opacity-80 font-mono">
-                    Token: {lastFeedback.token} · Hora: {lastFeedback.scannedAt}
+                    Token: {feedback.token} · Hora: {feedback.scannedAt}
                   </p>
                 </div>
               </div>

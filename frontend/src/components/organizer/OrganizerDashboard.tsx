@@ -1,11 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import type { SessionItem, QRScanAccess, RealtimeMetrics } from '../../types/organizer';
+import type { QRScanResult } from '../../types';
 import {
   DEFAULT_SESSIONS,
   publishSessionsUpdated,
   STORAGE_KEY_SESSIONS,
 } from '../../data/agendaStorage';
+import { readCheckIns, validateCheckIn } from '../../data/checkIn';
+import {
+  reinstateCredential,
+  revokeCredentialByAttendee,
+  seedCredentialsFromAttendees,
+} from '../../data/credential';
 import { CreateSessionModal } from './CreateSessionModal';
+import { QRScannerView } from './QRScannerView';
 import { 
   Calendar, 
   UserCheck, 
@@ -157,6 +165,62 @@ export const OrganizerDashboard: React.FC = () => {
     return DEFAULT_SCANS;
   });
 
+  // US-05: bitácora de validaciones QR (check-ins reales persistidos)
+  const [scanLog, setScanLog] = useState<QRScanResult[]>(() =>
+    readCheckIns(localStorage).map((checkIn) => ({
+      token: checkIn.token,
+      attendeeName:
+        attendees.find((a) => a.id === checkIn.attendeeId)?.name ?? checkIn.attendeeId,
+      sessionTitle:
+        sessions.find((s) => s.id === checkIn.sessionId)?.name ?? checkIn.sessionId,
+      status: 'valid' as const,
+      scannedAt: new Date(checkIn.checkedInAt).toLocaleTimeString(),
+      gatekeeper: 'Terminal Web QR',
+    }))
+  );
+  const [lastScan, setLastScan] = useState<QRScanResult | null>(null);
+
+  // Puente US-04 → US-05: credenciales para los asistentes confirmados del panel
+  useEffect(() => {
+    seedCredentialsFromAttendees(
+      attendees.map((attendee) => ({
+        id: attendee.id,
+        sessionId: attendee.sessionId,
+        token: attendee.qrCodeToken,
+        status: attendee.status,
+      })),
+      localStorage
+    );
+  }, [attendees]);
+
+  const demoToken = attendees.find(
+    (attendee) => attendee.status === 'confirmado' && attendee.qrCodeToken
+  )?.qrCodeToken;
+
+  const handleScan = (token: string) => {
+    const result = validateCheckIn(token, localStorage);
+    const credential = result.credential;
+    const attendee = credential
+      ? attendees.find((item) => item.id === credential.attendeeId)
+      : undefined;
+    const session = credential
+      ? sessions.find((item) => item.id === credential.sessionId)
+      : undefined;
+
+    const scan: QRScanResult = {
+      token,
+      attendeeName: attendee?.name ?? 'Desconocido / Token No Encontrado',
+      sessionTitle:
+        session?.name ?? (result.status === 'invalid_token' ? 'Acceso Denegado' : 'Sesión'),
+      status: result.status,
+      scannedAt: new Date().toLocaleTimeString(),
+      gatekeeper: 'Terminal Web QR',
+    };
+
+    setLastScan(scan);
+    setScanLog((prev) => [scan, ...prev]);
+  };
+
   // Sync sessions to localStorage whenever they change
   useEffect(() => {
     try {
@@ -235,6 +299,9 @@ export const OrganizerDashboard: React.FC = () => {
       console.error(e);
     }
 
+    // 2b. Revoca la credencial US-04 para que el escáner rechace el QR cancelado
+    revokeCredentialByAttendee(attendee.id, attendee.sessionId, localStorage);
+
     // 3. Libera plaza disponible en la sesión asociada
     const newReserved = Math.max(0, targetSession.reserved - 1);
     const updatedSession: SessionItem = {
@@ -282,6 +349,9 @@ export const OrganizerDashboard: React.FC = () => {
     } catch (e) {
       console.error(e);
     }
+
+    // Reactiva la credencial US-04 para que el QR vuelva a ser aceptado
+    reinstateCredential(attendee.id, localStorage);
 
     // Aumentar en 1 plaza ocupada
     const newReserved = Math.min(targetSession.capacity, targetSession.reserved + 1);
@@ -355,11 +425,7 @@ export const OrganizerDashboard: React.FC = () => {
             </button>
 
             <button
-              onClick={() => {
-                setActiveNav('acreditacion');
-                // Al pulsar Acreditación abre directamente la gestión de inscripciones de la primera sesión
-                setSelectedSessionForManage(sessions[0]);
-              }}
+              onClick={() => setActiveNav('acreditacion')}
               className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all cursor-pointer ${
                 activeNav === 'acreditacion'
                   ? 'bg-[#152e53] text-white font-semibold shadow-inner'
@@ -457,6 +523,15 @@ export const OrganizerDashboard: React.FC = () => {
             </div>
           )}
 
+          {activeNav === 'acreditacion' ? (
+            <QRScannerView
+              recentScans={scanLog}
+              onScan={handleScan}
+              demoToken={demoToken}
+              lastFeedback={lastScan}
+            />
+          ) : (
+            <>
           {/* Section: Métricas de tiempo real (todas en 0) */}
           <div>
             <div className="flex items-center justify-between mb-3">
@@ -674,6 +749,8 @@ export const OrganizerDashboard: React.FC = () => {
               </div>
             </div>
           </div>
+            </>
+          )}
         </div>
       </main>
 

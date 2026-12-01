@@ -88,6 +88,9 @@ EventoVivo/
 │   │   │       ├── SessionCatalog.tsx
 │   │   │       ├── ReservationsView.tsx
 │   │   │       └── QRCredentialView.tsx
+│   │   ├── data/                 # Persistencia: sesiones, inscripciones, credenciales y check-in
+│   │   │   ├── credential.ts     # US-04: emisión/revocación de tokens QR
+│   │   │   └── checkIn.ts        # US-05: validación idempotente de ingreso
 │   │   ├── types/                # Modelos de Dominio tipados estrictamente
 │   │   └── utils/validation.ts   # Reglas de negocio US-00 (cupo > 0, franjas, choques)
 │   └── package.json
@@ -106,3 +109,11 @@ EventoVivo/
    * **Franjas horarias válidas:** Verifica que la hora de inicio sea estrictamente anterior a la hora de fin y que la sesión cumpla una duración mínima.
    * **Detección de solapamiento en sala:** Verifica en tiempo real que la ubicación física no colisione con otra sesión programada en el mismo horario.
    * **Persistencia Local (`localStorage`):** Los datos se almacenan en el navegador bajo la clave `eventovivo_organizer_sessions`, garantizando que las sesiones creadas permanezcan tras recargar la página.
+
+### Componente Implementado: Validación QR de Acceso Único (US-05)
+1. **Almacén de asistencias (`eventovivo_checkins`):** Cada ingreso válido se persiste como un registro `CheckIn` con `reservationId`, `sessionId`, `attendeeId`, `token` y `checkedInAt`.
+2. **Idempotencia por clave compuesta `(sessionId, attendeeId)`:** La validación lee → verifica → escribe de forma síncrona. El primer escaneo registra la asistencia; cualquier lectura posterior del mismo asistente en la misma sesión responde `already_checked_in` sin duplicar el registro (cubre reintentos rápidos < 400 ms).
+3. **Fuente de verdad criptográfica:** El token se resuelve con `findActiveCredential` sobre `eventovivo_credentials` (US-04). Tokens falsificados, desconocidos o revocados se rechazan con `invalid_token`.
+4. **Puente US-04 → US-05:** `seedCredentialsFromAttendees` sincroniza los tokens del registro de asistentes del organizador hacia `eventovivo_credentials`. Al cancelar una inscripción se revoca la credencial y al restaurarla se reactiva.
+5. **Integración de UI:** La pestaña *Acreditación* del panel monta `QRScannerView`, que valida tokens reales y mantiene la bitácora de accesos; los botones de prueba usan tokens reales en lugar de resultados simulados.
+6. **Pruebas TDD:** `src/data/checkIn.test.ts` cubre primer escaneo, duplicado, reintento rápido, token falsificado, credencial revocada, múltiples sesiones por asistente y la clave compuesta.
