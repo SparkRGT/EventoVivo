@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import type { Session } from '../../types';
 import { freeSlots, useAgendaSessions } from '../../data/agendaStorage';
 import { enrollInSession, useEnrollments } from '../../data/enrollmentStorage';
+import { joinWaitlist, useWaitlist } from '../../data/waitlistStorage';
 import { findScheduleConflict } from '../../utils/enrollmentValidation';
 import {
   Clock,
@@ -14,6 +15,8 @@ import {
   ArrowRight,
   CalendarCheck,
   ShieldAlert,
+  Hourglass,
+  ListOrdered,
 } from 'lucide-react';
 
 interface SessionCatalogProps {
@@ -31,16 +34,23 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
   const storedSessions = useAgendaSessions();
   const agenda = sessions ?? storedSessions;
   const enrollments = useEnrollments();
+  const waitlist = useWaitlist();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [joiningId, setJoiningId] = useState<string | null>(null);
 
   const categories = ['all', ...Array.from(new Set(agenda.map((s) => s.category)))];
 
   const enrolledSessionIds = useMemo(
     () => new Set(enrollments.map((enrollment) => enrollment.sessionId)),
     [enrollments]
+  );
+
+  const waitlistedSessionIds = useMemo(
+    () => new Set(waitlist.map((entry) => entry.sessionId)),
+    [waitlist]
   );
 
   useEffect(() => {
@@ -69,6 +79,17 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
     }
   };
 
+  // US-06: el turno FIFO se asigna dentro de la misma sección crítica.
+  const handleJoinWaitlist = (session: Session) => {
+    setJoiningId(session.id);
+    try {
+      const result = joinWaitlist(session.id);
+      setFeedback({ tone: result.success ? 'success' : 'error', message: result.message });
+    } finally {
+      setJoiningId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Banner with Architecture Notes */}
@@ -90,6 +111,28 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
         </div>
         <div className="text-xs font-mono text-slate-500 bg-white/80 px-3 py-1.5 rounded-lg border border-slate-200">
           Estado: Simulación Local SPA
+        </div>
+      </div>
+
+      {/* US-06 Banner */}
+      <div className="bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/80 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800">
+              US-06 · Lista de espera
+            </span>
+            <h3 className="font-semibold text-slate-800 text-sm">
+              Turno FIFO en sesiones con aforo lleno
+            </h3>
+          </div>
+          <p className="text-xs text-slate-600 max-w-2xl">
+            Si la sesión no tiene plazas, puedes tomarte un turno. El número se asigna de forma
+            secuencial (#1, #2, …) por orden de llegada y un mismo participante no puede quedar
+            registrado dos veces en la misma cola.
+          </p>
+        </div>
+        <div className="text-xs font-mono text-amber-700 bg-white/80 px-3 py-1.5 rounded-lg border border-amber-200">
+          En espera: {waitlist.length}
         </div>
       </div>
 
@@ -164,6 +207,56 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
         )}
       </div>
 
+      {/* My Waitlist (US-06) */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-800 flex items-center gap-2">
+            <ListOrdered className="w-4 h-4 text-amber-600" />
+            <span>Mis listas de espera ({waitlist.length})</span>
+          </h3>
+          <span className="text-[11px] font-mono text-slate-400">
+            FIFO · turno por orden de llegada
+          </span>
+        </div>
+
+        {waitlist.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            No estás en ninguna lista de espera. Cuando una sesión esté llena podrás tomarte un
+            turno.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {[...waitlist]
+              .sort((a, b) => a.position - b.position)
+              .map((entry) => (
+                <div
+                  key={entry.id}
+                  className="border border-amber-200 bg-amber-50/50 rounded-xl p-3 text-xs space-y-1"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-semibold text-slate-800 leading-snug">
+                      {entry.sessionName}
+                    </p>
+                    <span className="shrink-0 text-[11px] font-semibold text-amber-700 bg-white border border-amber-200 rounded-full px-2 py-0.5">
+                      Turno #{entry.position}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 text-slate-400" />
+                      {formatDate(entry.date)} · {entry.startTime} - {entry.endTime}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                      {entry.location}
+                    </span>
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
+      </div>
+
       {/* Search and Filters */}
       <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
         <div className="relative flex-1">
@@ -212,6 +305,12 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
                 : 100;
             const isEnrolled = enrolledSessionIds.has(session.id);
             const conflict = isEnrolled ? null : findScheduleConflict(session, enrollments);
+            const sessionQueue = waitlist
+              .filter((entry) => entry.sessionId === session.id)
+              .sort((a, b) => a.seq - b.seq);
+            const myWaitEntry = waitlistedSessionIds.has(session.id)
+              ? sessionQueue[0]
+              : undefined;
 
             return (
               <div
@@ -227,6 +326,11 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
                       <span className="text-xs px-2.5 py-0.5 rounded-full font-medium inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200">
                         <CheckCircle2 className="w-3 h-3" />
                         Inscrito
+                      </span>
+                    ) : myWaitEntry ? (
+                      <span className="text-xs px-2.5 py-0.5 rounded-full font-medium inline-flex items-center gap-1 bg-amber-50 text-amber-700 border border-amber-200">
+                        <Hourglass className="w-3 h-3" />
+                        En espera · #{myWaitEntry.position}
                       </span>
                     ) : isFull ? (
                       <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-red-50 text-red-600 border border-red-200">
@@ -295,10 +399,13 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
                     >
                       {isFull ? 'Cupo lleno' : `Plazas libres: ${available}`}
                     </p>
-                    {session.waitlistCount > 0 && (
+                    {sessionQueue.length > 0 && (
                       <p className="text-[11px] text-amber-600 mt-1 flex items-center gap-1">
                         <AlertTriangle className="w-3 h-3" />
-                        {session.waitlistCount} personas en lista de espera
+                        {sessionQueue.length}{' '}
+                        {sessionQueue.length === 1
+                          ? 'persona en lista de espera'
+                          : 'personas en lista de espera'}
                       </p>
                     )}
                   </div>
@@ -324,12 +431,33 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
                       Ya estás inscrito en esta sesión
                     </button>
                   ) : isFull ? (
-                    <button
-                      disabled
-                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-slate-100 text-slate-500 cursor-not-allowed"
-                    >
-                      Aforo límite alcanzado
-                    </button>
+                    myWaitEntry ? (
+                      <div className="space-y-1">
+                        <button
+                          disabled
+                          className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 cursor-not-allowed flex items-center justify-center gap-1.5"
+                        >
+                          <Hourglass className="w-3.5 h-3.5" />
+                          En lista de espera · turno #{myWaitEntry.position}
+                        </button>
+                        <p className="text-[11px] text-slate-500 text-center">
+                          Turno asignado por orden de llegada (FIFO).
+                        </p>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => handleJoinWaitlist(session)}
+                        disabled={joiningId === session.id}
+                        className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 disabled:bg-amber-300 disabled:cursor-not-allowed text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                      >
+                        <ListOrdered className="w-3.5 h-3.5" />
+                        <span>
+                          {joiningId === session.id
+                            ? 'Asignando turno…'
+                            : 'Unirse a la lista de espera (FIFO)'}
+                        </span>
+                      </button>
+                    )
                   ) : (
                     <button
                       onClick={() => handleEnroll(session)}

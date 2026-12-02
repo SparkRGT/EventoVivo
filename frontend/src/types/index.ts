@@ -41,6 +41,19 @@ export interface Enrollment {
   enrolledAt: string;
 }
 
+export interface WaitlistEntry {
+  id: string;
+  seq: number;
+  position: number;
+  sessionId: string;
+  sessionName: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  location: string;
+  joinedAt: string;
+}
+
 export interface AttendeeProfile {
   id: string;
   fullName: string;
