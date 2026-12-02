@@ -42,7 +42,7 @@ Para gobernar el desarrollo con un equipo de 4 desarrolladores, se implementó e
 | **US-04** | Emitir credencial QR o código único por inscripción | Nikolai Molina | Genera token criptográfico individual no predecible para participantes confirmados. | **Hecho** |
 | **US-05** | Validar credencial QR una sola vez al ingreso | Jordan Laz | Registra asistencia en el primer escaneo y rechaza lecturas duplicadas (idempotencia). | **Hecho** |
 | **US-06** | Unirse a lista de espera FIFO en sesión llena | Joustin Vinces | Asigna turno secuencial (#1, #2) por orden de solicitud impidiendo registros dobles. | **En desarrollo** |
-| **US-07** | Promover automáticamente al siguiente en espera | Nikolai Molina | Al cancelarse un cupo, asciende al primero en cola FIFO y le emite su credencial QR. | **Por hacer** |
+| **US-07** | Promover automáticamente al siguiente en espera | Nikolai Molina | Al cancelarse un cupo, asciende al primero en cola FIFO y le emite su credencial QR. | **Hecho** |
 | **US-08** | Panel operativo de ocupación y asistencia | Sully Toala | Presenta aforo total, confirmados, cola de espera y asistencias QR en tiempo real. | **En desarrollo** |
 | **US-09** | Encuesta breve de satisfacción post-asistencia | Jordan Laz | Permite calificar del 1 al 5 exclusivamente a asistentes con QR validado en puerta. | **Backlog** |
 | **US-10** | Reducir aforo o reprogramar sesión existente | Nikolai Molina | Reubica excedentes a espera prioritaria y alerta choques de horario con otras sesiones. | **En revisión** |
@@ -106,3 +106,10 @@ EventoVivo/
    * **Franjas horarias válidas:** Verifica que la hora de inicio sea estrictamente anterior a la hora de fin y que la sesión cumpla una duración mínima.
    * **Detección de solapamiento en sala:** Verifica en tiempo real que la ubicación física no colisione con otra sesión programada en el mismo horario.
    * **Persistencia Local (`localStorage`):** Los datos se almacenan en el navegador bajo la clave `eventovivo_organizer_sessions`, garantizando que las sesiones creadas permanezcan tras recargar la página.
+
+### Historia de Usuario US-07 (Promoción FIFO de lista de espera)
+1. **Ingreso y orden de la cola:** En una sesión llena, el participante puede unirse a la lista de espera; las inscripciones activas se conservan en `localStorage` en orden de llegada y se evita duplicar a una persona en la misma sesión.
+2. **Promoción al cancelar:** Al cancelar una inscripción confirmada, se invalida su credencial y se promueve únicamente a la primera persona en espera de esa sesión. Si no hay personas esperando, el cupo queda libre.
+3. **Nueva credencial QR:** La promoción cambia el estado a confirmado y emite un token criptográfico individual con `issueCredential`; el participante ve el código QR y el token en la agenda.
+4. **Panel del organizador:** La sección «Lista de Espera» muestra las posiciones FIFO y permite abrir la sesión; el control de inscripciones distingue confirmados, personas en espera y cancelados.
+5. **Verificación:** `npm test` ejecuta las pruebas de emisión y revocación de credenciales, orden FIFO, promoción única y rechazo de duplicados.

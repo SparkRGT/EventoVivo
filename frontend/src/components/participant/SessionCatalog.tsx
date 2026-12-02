@@ -1,7 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import type { Session } from '../../types';
 import { freeSlots, useAgendaSessions } from '../../data/agendaStorage';
 import { enrollInSession, useEnrollments } from '../../data/enrollmentStorage';
+import { CURRENT_ATTENDEE } from '../../data/mockData';
+import {
+  joinWaitlist,
+  leaveWaitlist,
+  useWaitlistAttendees,
+  waitlistPosition,
+} from '../../data/waitlistStorage';
 import { findScheduleConflict } from '../../utils/enrollmentValidation';
 import {
   Clock,
@@ -31,6 +39,7 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
   const storedSessions = useAgendaSessions();
   const agenda = sessions ?? storedSessions;
   const enrollments = useEnrollments();
+  const waitlistAttendees = useWaitlistAttendees();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [feedback, setFeedback] = useState<Feedback | null>(null);
@@ -63,9 +72,55 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
     setProcessingId(session.id);
     try {
       const result = enrollInSession(session.id);
-      setFeedback({ tone: result.success ? 'success' : 'error', message: result.message });
+      if (!result.success && result.code === 'FULL') {
+        const waitlistResult = joinWaitlist(
+          {
+            id: session.id,
+            name: session.title,
+            capacity: session.capacity,
+            reserved: session.reservedCount,
+          },
+          CURRENT_ATTENDEE
+        );
+        setFeedback({
+          tone: waitlistResult.success ? 'success' : 'error',
+          message: waitlistResult.message,
+        });
+      } else {
+        setFeedback({ tone: result.success ? 'success' : 'error', message: result.message });
+      }
     } finally {
       setProcessingId(null);
+    }
+  };
+
+  const handleJoinWaitlist = (session: Session) => {
+    const conflict = findScheduleConflict(session, enrollments);
+    if (conflict) {
+      setFeedback({
+        tone: 'error',
+        message: `Choque horario con «${conflict.sessionName}» (${conflict.startTime} - ${conflict.endTime}).`,
+      });
+      return;
+    }
+
+    const result = joinWaitlist(
+      {
+        id: session.id,
+        name: session.title,
+        capacity: session.capacity,
+        reserved: session.reservedCount,
+      },
+      CURRENT_ATTENDEE
+    );
+    setFeedback({ tone: result.success ? 'success' : 'error', message: result.message });
+  };
+
+  const handleLeaveWaitlist = (entryId: string) => {
+    if (leaveWaitlist(entryId)) {
+      setFeedback({ tone: 'success', message: 'Saliste de la lista de espera.' });
+    } else {
+      setFeedback({ tone: 'error', message: 'No se encontró tu inscripción en lista de espera.' });
     }
   };
 
@@ -206,11 +261,20 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
           {filteredSessions.map((session) => {
             const available = freeSlots(session);
             const isFull = available === 0;
+            const activeWaitlist = waitlistAttendees.filter(
+              (entry) => entry.sessionId === session.id && entry.status === 'en_espera'
+            );
+            const myWaitlistEntry = waitlistAttendees.find(
+              (entry) =>
+                entry.sessionId === session.id &&
+                entry.attendeeId === CURRENT_ATTENDEE.id &&
+                entry.status !== 'cancelado'
+            );
             const reservedPercent =
               session.capacity > 0
                 ? Math.min(100, Math.round((session.reservedCount / session.capacity) * 100))
                 : 100;
-            const isEnrolled = enrolledSessionIds.has(session.id);
+            const isEnrolled = enrolledSessionIds.has(session.id) || Boolean(myWaitlistEntry);
             const conflict = isEnrolled ? null : findScheduleConflict(session, enrollments);
 
             return (
@@ -223,10 +287,14 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-md border border-indigo-100">
                       {session.category}
                     </span>
-                    {isEnrolled ? (
+                    {myWaitlistEntry?.status === 'en_espera' ? (
+                      <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-amber-50 text-amber-700 border border-amber-200">
+                        En espera · #{waitlistPosition(myWaitlistEntry, waitlistAttendees)}
+                      </span>
+                    ) : isEnrolled ? (
                       <span className="text-xs px-2.5 py-0.5 rounded-full font-medium inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200">
                         <CheckCircle2 className="w-3 h-3" />
-                        Inscrito
+                        {myWaitlistEntry?.promotedAt ? 'Promoción confirmada' : 'Inscrito'}
                       </span>
                     ) : isFull ? (
                       <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-red-50 text-red-600 border border-red-200">
@@ -295,11 +363,19 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
                     >
                       {isFull ? 'Cupo lleno' : `Plazas libres: ${available}`}
                     </p>
-                    {session.waitlistCount > 0 && (
+                    {activeWaitlist.length > 0 && (
                       <p className="text-[11px] text-amber-600 mt-1 flex items-center gap-1">
                         <AlertTriangle className="w-3 h-3" />
-                        {session.waitlistCount} personas en lista de espera
+                        {activeWaitlist.length} personas en lista de espera
                       </p>
+                    )}
+                    {myWaitlistEntry?.promotedAt && (
+                      <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-2">
+                        <QRCodeSVG value={myWaitlistEntry.qrCodeToken} size={72} />
+                        <p className="max-w-40 break-all text-[11px] text-emerald-700">
+                          Credencial QR emitida: {myWaitlistEntry.qrCodeToken}
+                        </p>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -316,19 +392,28 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
                     </p>
                   )}
 
-                  {isEnrolled ? (
+                  {myWaitlistEntry?.status === 'en_espera' ? (
+                    <button
+                      onClick={() => handleLeaveWaitlist(myWaitlistEntry.id)}
+                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition-colors cursor-pointer"
+                    >
+                      Salir de la lista de espera
+                    </button>
+                  ) : isEnrolled ? (
                     <button
                       disabled
                       className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-slate-100 text-slate-500 cursor-not-allowed"
                     >
-                      Ya estás inscrito en esta sesión
+                      {myWaitlistEntry?.promotedAt
+                        ? 'Cupo promovido · credencial QR emitida'
+                        : 'Ya estás inscrito en esta sesión'}
                     </button>
                   ) : isFull ? (
                     <button
-                      disabled
-                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-slate-100 text-slate-500 cursor-not-allowed"
+                      onClick={() => handleJoinWaitlist(session)}
+                      className="w-full py-2 px-4 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white transition-colors cursor-pointer"
                     >
-                      Aforo límite alcanzado
+                      Unirme a la lista de espera
                     </button>
                   ) : (
                     <button

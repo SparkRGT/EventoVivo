@@ -8,8 +8,23 @@ export interface SessionItem {
   capacity: number;  // must be > 0 (US-00)
   reserved: number;  // current registrations
   status: 'normal' | 'lleno' | 'alerta';
+  waitlistCount?: number;
   speaker?: string;
   category?: string;
+}
+
+export interface EnrolledAttendee {
+  id: string;
+  name: string;
+  email: string;
+  sessionId: string;
+  sessionName: string;
+  qrCodeToken: string;
+  status: 'confirmado' | 'en_espera' | 'cancelado';
+  attendeeId?: string;
+  queuedAt?: string;
+  cancelledAt?: string;
+  promotedAt?: string;
 }
 
 export interface QRScanAccess {
