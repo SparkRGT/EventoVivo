@@ -1,0 +1,197 @@
+import { useEffect, useState } from 'react';
+import type { WaitlistEntry } from '../types';
+import {
+  STORAGE_KEY_SESSIONS,
+  SESSIONS_UPDATED_EVENT,
+  readSessionsFromStorage,
+} from './agendaStorage';
+import {
+  STORAGE_KEY_ENROLLMENT_LOCK,
+  readEnrollmentsFromStorage,
+} from './enrollmentStorage';
+import { hasFreeSeat } from '../utils/enrollmentValidation';
+import {
+  acquireStorageLock,
+  createLockOwner,
+  releaseStorageLock,
+} from '../utils/storageLock';
+import { joinWaitlist as enqueueTurn, type WaitEntry } from '../utils/waitlist';
+
+export const STORAGE_KEY_WAITLIST = 'eventovivo_participant_waitlist';
+export const WAITLIST_UPDATED_EVENT = 'eventovivo:waitlist-updated';
+
+export type WaitlistResultCode =
+  | 'OK'
+  | 'NOT_FULL'
+  | 'ALREADY_ENROLLED'
+  | 'ALREADY_WAITING'
+  | 'SESSION_NOT_FOUND'
+  | 'BUSY';
+
+export interface WaitlistResult {
+  success: boolean;
+  code: WaitlistResultCode;
+  message: string;
+  entry?: WaitlistEntry;
+}
+
+function isWaitlistEntry(value: unknown): value is WaitlistEntry {
+  if (typeof value !== 'object' || value === null) return false;
+  const item = value as Partial<WaitlistEntry>;
+  return (
+    typeof item.id === 'string' &&
+    typeof item.seq === 'number' &&
+    typeof item.sessionId === 'string' &&
+    typeof item.sessionName === 'string' &&
+    typeof item.date === 'string' &&
+    typeof item.startTime === 'string' &&
+    typeof item.endTime === 'string' &&
+    typeof item.location === 'string'
+  );
+}
+
+export function readWaitlistFromStorage(): WaitlistEntry[] {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY_WAITLIST);
+    if (!saved) return [];
+    const parsed: unknown = JSON.parse(saved);
+    if (Array.isArray(parsed)) return parsed.filter(isWaitlistEntry);
+  } catch {
+    return [];
+  }
+  return [];
+}
+
+function writeWaitlist(entries: WaitlistEntry[]): void {
+  localStorage.setItem(STORAGE_KEY_WAITLIST, JSON.stringify(entries));
+  window.dispatchEvent(new Event(WAITLIST_UPDATED_EVENT));
+}
+
+/** Cola FIFO de una sesión: ordenada por turno (seq) ascendente. */
+function sessionWaitlist(entries: WaitlistEntry[], sessionId: string): WaitlistEntry[] {
+  return entries
+    .filter((entry) => entry.sessionId === sessionId)
+    .sort((a, b) => a.seq - b.seq);
+}
+
+function createId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `wait-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * US-06: toma un turno FIFO en una sesión con aforo lleno.
+ * La lectura → validación → escritura ocurre dentro de la misma sección crítica
+ * que la inscripción (US-02), de modo que el orden de llegada es el orden de
+ * los turnos y un participante no puede registrar dos turnos en la misma sesión.
+ */
+export function joinWaitlist(sessionId: string): WaitlistResult {
+  const lockOwner = createLockOwner('waitlist');
+
+  if (!acquireStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner)) {
+    return {
+      success: false,
+      code: 'BUSY',
+      message:
+        'Hay otra solicitud en proceso. Intenta nuevamente en unos segundos para no duplicar tu turno.',
+    };
+  }
+
+  try {
+    // Relectura fresca dentro de la sección crítica: nunca se confía en estado previo.
+    const sessions = readSessionsFromStorage();
+    const entries = readWaitlistFromStorage();
+    const enrollments = readEnrollmentsFromStorage();
+
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session) {
+      return {
+        success: false,
+        code: 'SESSION_NOT_FOUND',
+        message: 'La sesión ya no existe o fue retirada de la agenda.',
+      };
+    }
+
+    if (enrollments.some((enrollment) => enrollment.sessionId === session.id)) {
+      return {
+        success: false,
+        code: 'ALREADY_ENROLLED',
+        message: `Ya tienes una plaza confirmada en «${session.name}»; no necesitas lista de espera.`,
+      };
+    }
+
+    if (hasFreeSeat(session)) {
+      return {
+        success: false,
+        code: 'NOT_FULL',
+        message: `«${session.name}» todavía tiene ${session.capacity - session.reserved} plaza(s) libre(s). Reserva tu cupo directamente.`,
+      };
+    }
+
+    const queue: WaitEntry[] = sessionWaitlist(entries, session.id).map((entry) => ({
+      attendeeId: entry.sessionId,
+      position: entry.position,
+    }));
+
+    const turn = enqueueTurn(queue, session.id);
+    if (!turn.ok || turn.position === undefined) {
+      return {
+        success: false,
+        code: 'ALREADY_WAITING',
+        message: `Ya estás en la lista de espera de «${session.name}».`,
+      };
+    }
+
+    const seq = entries.reduce((max, entry) => Math.max(max, entry.seq), 0) + 1;
+    const entry: WaitlistEntry = {
+      id: createId(),
+      seq,
+      position: turn.position,
+      sessionId: session.id,
+      sessionName: session.name,
+      date: session.date,
+      startTime: session.startTime,
+      endTime: session.endTime,
+      location: session.location,
+      joinedAt: new Date().toISOString(),
+    };
+
+    writeWaitlist([...entries, entry]);
+
+    return {
+      success: true,
+      code: 'OK',
+      message: `Quedaste en la lista de espera de «${session.name}» con el turno #${entry.position}. Se te avisará cuando se libere una plaza.`,
+      entry,
+    };
+  } finally {
+    releaseStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner);
+  }
+}
+
+export function useWaitlist(): WaitlistEntry[] {
+  const [entries, setEntries] = useState<WaitlistEntry[]>(() => readWaitlistFromStorage());
+
+  useEffect(() => {
+    const sync = () => setEntries(readWaitlistFromStorage());
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === STORAGE_KEY_WAITLIST || event.key === STORAGE_KEY_SESSIONS) {
+        sync();
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener(WAITLIST_UPDATED_EVENT, sync);
+    window.addEventListener(SESSIONS_UPDATED_EVENT, sync);
+
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener(WAITLIST_UPDATED_EVENT, sync);
+      window.removeEventListener(SESSIONS_UPDATED_EVENT, sync);
+    };
+  }, []);
+
+  return entries;
+}
