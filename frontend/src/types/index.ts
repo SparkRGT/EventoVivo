@@ -34,6 +34,7 @@ export interface Enrollment {
   id: string;
   sessionId: string;
   sessionName: string;
+  attendeeId?: string;
   date: string;
   startTime: string;
   endTime: string;
@@ -48,6 +49,7 @@ export interface WaitlistEntry {
   seq: number;
   position: number;
   priority?: boolean;
+  attendeeId?: string;
   sessionId: string;
   sessionName: string;
   date: string;

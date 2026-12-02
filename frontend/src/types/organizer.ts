@@ -7,7 +7,7 @@ export interface SessionItem {
   location: string;  // e.g. "Manabí", "Lab de Software 2"
   capacity: number;  // must be > 0 (US-00)
   reserved: number;  // current registrations
-  status: 'normal' | 'lleno' | 'alerta';
+  hidden?: boolean;  // hidden from the participant catalog; still visible to admins
   waitlistCount?: number;
   speaker?: string;
   category?: string;

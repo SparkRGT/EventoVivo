@@ -21,7 +21,9 @@ import {
 } from 'lucide-react';
 
 interface SessionCatalogProps {
+  attendeeId: string;
   sessions?: Session[];
+  showPersonalPanels?: boolean;
 }
 
 type Feedback = { tone: 'success' | 'error'; message: string };
@@ -31,11 +33,15 @@ function formatDate(date: string): string {
   return year && month && day ? `${day}/${month}/${year}` : date;
 }
 
-export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
+export const SessionCatalog: React.FC<SessionCatalogProps> = ({
+  attendeeId,
+  sessions,
+  showPersonalPanels = true,
+}) => {
   const storedSessions = useAgendaSessions();
   const agenda = sessions ?? storedSessions;
-  const enrollments = useEnrollments();
-  const waitlist = useWaitlist();
+  const enrollments = useEnrollments(attendeeId);
+  const waitlist = useWaitlist(attendeeId);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [feedback, setFeedback] = useState<Feedback | null>(null);
@@ -73,7 +79,7 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
   const handleEnroll = (session: Session) => {
     setProcessingId(session.id);
     try {
-      const result = enrollInSession(session.id);
+      const result = enrollInSession(session.id, attendeeId);
       setFeedback({ tone: result.success ? 'success' : 'error', message: result.message });
     } finally {
       setProcessingId(null);
@@ -84,7 +90,7 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
   const handleJoinWaitlist = (session: Session) => {
     setJoiningId(session.id);
     try {
-      const result = joinWaitlist(session.id);
+      const result = joinWaitlist(session.id, attendeeId);
       setFeedback({ tone: result.success ? 'success' : 'error', message: result.message });
     } finally {
       setJoiningId(null);
@@ -165,6 +171,8 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
         </div>
       )}
 
+      {showPersonalPanels && (
+        <>
       {/* My Enrollments (US-02) */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
         <div className="flex items-center justify-between">
@@ -202,7 +210,7 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
                     {enrollment.location}
                   </span>
                 </div>
-                {enrollment.promotedFromWaitlist && enrollment.qrCredentialToken && (
+                {enrollment.qrCredentialToken && (
                   <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-white p-2">
                     <QRCodeSVG value={enrollment.qrCredentialToken} size={72} />
                     <p className="max-w-40 break-all text-[11px] text-emerald-700">
@@ -269,6 +277,8 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Search and Filters */}
       <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">

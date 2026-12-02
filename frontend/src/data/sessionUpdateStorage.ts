@@ -182,7 +182,6 @@ export function updateSessionWithPriorityWaitlist(
       ...current,
       ...update,
       reserved: occupied - excess,
-      status: occupied - excess >= update.capacity ? 'lleno' : 'normal',
       waitlistCount:
         allWaitlist.filter((entry) => entry.sessionId === sessionId).length + excess,
     };

@@ -38,7 +38,7 @@ Para gobernar el desarrollo con un equipo de 4 desarrolladores, se implementó e
 | **US-00** | Crear sesiones con cupo, horario y ubicación | Sully Toala | Guarda sesión con cupo > 0 y rechaza franjas horarias inválidas (inicio $\ge$ fin o choque en sala). | **Hecho** *(Implementado en Frontend)* |
 | **US-01** | Consultar agenda con cupos libres en tiempo real | Jordan Laz | Muestra horario, aula, plazas libres y etiqueta «Cupo lleno» si aforo = 0. | **Hecho** |
 | **US-02** | Inscribirse validando aforo límite y choques horarios | Joustin Vinces | Asigna la última plaza bajo alta concurrencia una sola vez y bloquea cruces en la agenda. | **Hecho** |
-| **US-03** | Cancelar inscripción y liberar cupo reservado | Sully Toala | Modifica estado a cancelado, revoca QR emitido y libera la plaza inmediatamente. | **Pruebas** |
+| **US-03** | Cancelar inscripción y liberar cupo reservado | Sully Toala | Modifica estado a cancelado, revoca QR emitido y libera la plaza inmediatamente. | **Hecho** *(Implementado en Frontend)* |
 | **US-04** | Emitir credencial QR o código único por inscripción | Nikolai Molina | Genera token criptográfico individual no predecible para participantes confirmados. | **Hecho** |
 | **US-05** | Validar credencial QR una sola vez al ingreso | Jordan Laz | Registra asistencia en el primer escaneo y rechaza lecturas duplicadas (idempotencia). | **Hecho** |
 | **US-06** | Unirse a lista de espera FIFO en sesión llena | Joustin Vinces | Asigna turno secuencial (#1, #2) por orden de solicitud impidiendo registros dobles. | **En desarrollo** |
@@ -79,22 +79,47 @@ El sistema está preparado bajo una arquitectura moderna desacoplada:
 EventoVivo/
 ├── frontend/                     # SPA React 19 + TypeScript + Vite + Tailwind CSS
 │   ├── src/
+│   │   ├── app/                  # Rutas y navegación SPA sin dependencias
+│   │   │   ├── routing.ts        # Resolución pura de /, /admin, /login y /registro
+│   │   │   └── navigation.ts     # usePathname + navigate (History API)
+│   │   ├── auth/                 # Sesión local, cuentas y roles
+│   │   │   ├── types.ts          # UserAccount, AuthSession y resultados
+│   │   │   ├── password.ts       # PBKDF2-SHA256, salt y verificación
+│   │   │   ├── validation.ts     # Usuario, dominios de correo y contraseña
+│   │   │   ├── userStorage.ts    # Registro, login, roles y cambio de contraseña
+│   │   │   ├── useAuth.ts        # Hook de sesión autenticada
+│   │   │   ├── useUsers.ts       # Hook de gestión de usuarios
+│   │   │   └── attendee.ts       # UserAccount -> AttendeeProfile
 │   │   ├── components/
-│   │   │   ├── organizer/        # Vistas de Organizador (US-00, Métricas, Accesos QR)
+│   │   │   ├── auth/
+│   │   │   │   ├── AuthLayout.tsx
+│   │   │   │   ├── LoginPage.tsx
+│   │   │   │   ├── RegisterPage.tsx
+│   │   │   │   ├── PasswordInput.tsx
+│   │   │   │   └── ChangePasswordModal.tsx
+│   │   │   ├── organizer/        # Interfaz de administración (US-00, Métricas, Accesos QR)
 │   │   │   │   ├── OrganizerDashboard.tsx
 │   │   │   │   ├── CreateSessionModal.tsx
-│   │   │   │   └── QRScannerView.tsx
-│   │   │   └── participant/      # Vistas de Participante (Catálogo, Reservas, Credencial QR)
+│   │   │   │   ├── UsersView.tsx  # Conceder/revocar rol de administrador
+│   │   │   │   └── QRScannerView.tsx # Lector real con cámara @zxing/browser
+│   │   │   └── participant/      # Portal del participante
+│   │   │       ├── ParticipantPortal.tsx   # Shell con tabs y feedback
+│   │   │       ├── ParticipantHeader.tsx   # Navegación, contraseña y logout
 │   │   │       ├── SessionCatalog.tsx
 │   │   │       ├── ReservationsView.tsx
-│   │   │       ├── QRCredentialView.tsx
+│   │   │       ├── QRCredentialView.tsx    # Un QR real por sesión + descarga PNG
 │   │   │       └── SatisfactionSurvey.tsx  # US-09: encuesta post-asistencia
 │   │   ├── data/                 # Persistencia: sesiones, inscripciones, credenciales y check-in
 │   │   │   ├── credential.ts     # US-04: emisión/revocación de tokens QR
 │   │   │   ├── checkIn.ts        # US-05: validación idempotente de ingreso
+│   │   │   ├── enrollmentStorage.ts # Aislamiento de inscripciones por attendeeId
+│   │   │   ├── waitlistStorage.ts   # Cola FIFO aislada por attendeeId
+│   │   │   ├── participantActions.ts # US-03/US-06: cancelar y abandonar espera
 │   │   │   └── satisfaction.ts   # US-09: encuesta 1-5 para asistentes con QR válido
 │   │   ├── types/                # Modelos de Dominio tipados estrictamente
-│   │   └── utils/validation.ts   # Reglas de negocio US-00 (cupo > 0, franjas, choques)
+│   │   └── utils/
+│   │       ├── enrollmentValidation.ts # Reglas de negocio US-02
+│   │       └── participantReservations.ts # Adaptador Enrollment/Waitlist -> Reservation
 │   └── package.json
 ├── CONTEXTO_PROYECTO.md          # Documentación metodológica y técnica centralizada
 └── README.md
@@ -102,8 +127,8 @@ EventoVivo/
 
 ### Componente Implementado: Panel de Control del Organizador (US-00)
 1. **Diseño Visual Fiel al Prototipo Institucional:**
-   * **Barra lateral izquierda:** Color azul oscuro institucional (`#0c1e38`), navegación a *Agenda*, *Acreditación*, *Lista de Espera* y *Estadísticas*.
-   * **Header:** Identificación de la *Universidad Laica Eloy Alfaro de Manabí*, campana de notificaciones y avatar de organizador en gris neutro.
+   * **Barra lateral izquierda:** Color azul oscuro institucional (`#0c1e38`), navegación a *Agenda*, *Acreditación*, *Lista de Espera*, *Estadísticas* y *Usuarios*.
+   * **Header:** Identificación de la *Universidad Laica Eloy Alfaro de Manabí*, cuenta autenticada, cambio de contraseña, cierre de sesión, campana de notificaciones y avatar de organizador en gris neutro.
    * **Métricas en tiempo real:** Inicializadas en valores base (`0%` ocupación, `0/0` asistencias QR, `0` en espera, `0.0 ★` satisfacción).
    * **Secciones resumidas:** 3 sesiones activas y 3 accesos QR recientes para un control visual ágil.
 2. **Historia de Usuario US-00 (Validación en Formulario):**
@@ -124,8 +149,9 @@ EventoVivo/
 2. **Idempotencia por clave compuesta `(sessionId, attendeeId)`:** La validación lee → verifica → escribe de forma síncrona. El primer escaneo registra la asistencia; cualquier lectura posterior del mismo asistente en la misma sesión responde `already_checked_in` sin duplicar el registro (cubre reintentos rápidos < 400 ms).
 3. **Fuente de verdad criptográfica:** El token se resuelve con `findActiveCredential` sobre `eventovivo_credentials` (US-04). Tokens falsificados, desconocidos o revocados se rechazan con `invalid_token`.
 4. **Puente US-04 → US-05:** `seedCredentialsFromAttendees` sincroniza los tokens del registro de asistentes del organizador hacia `eventovivo_credentials`. Al cancelar una inscripción se revoca la credencial y al restaurarla se reactiva.
-5. **Integración de UI:** La pestaña *Acreditación* del panel monta `QRScannerView`, que valida tokens reales y mantiene la bitácora de accesos; los botones de prueba usan tokens reales en lugar de resultados simulados.
-6. **Pruebas TDD:** `src/data/checkIn.test.ts` cubre primer escaneo, duplicado, reintento rápido, token falsificado, credencial revocada, múltiples sesiones por asistente y la clave compuesta.
+5. **Integración de UI:** La pestaña *Acreditación* del panel monta `QRScannerView`, que usa la cámara con `@zxing/browser`, valida tokens reales y mantiene la bitácora de accesos. Incluye token manual de respaldo y botones de prueba con datos reales.
+6. **Cámara del navegador:** la lectura se inicia con un gesto del usuario, prefiere la cámara trasera (`facingMode: environment`), se detiene al detectar el QR y permite reactivarse. Requiere `localhost` o HTTPS; si el permiso falla, queda disponible el token manual.
+7. **Pruebas TDD:** `src/data/checkIn.test.ts` cubre primer escaneo, duplicado, reintento rápido, token falsificado, credencial revocada, múltiples sesiones por asistente y la clave compuesta. La cámara real se valida manualmente en navegador.
 
 ### Historia de Usuario US-10 (Aforo y reprogramación)
 1. **Edición de sesión:** El organizador puede actualizar el aforo, fecha, horario y ubicación de una sesión existente.
@@ -142,3 +168,17 @@ EventoVivo/
 5. **UI participante (`SatisfactionSurvey`):** estrellas 1–5 accesibles, comentario opcional, precarga de la respuesta existente y botones «Enviar»/«Actualizar encuesta».
 6. **Métrica del organizador:** la tarjeta «Satisfacción» y la sección «Estadísticas» muestran el promedio global (1 decimal) y por sesión, recalculados desde las respuestas.
 7. **Pruebas TDD:** `src/data/satisfaction.test.ts` cubre rango 1–5, rechazo sin QR, creación, edición sin duplicado, sesiones distintas, promedios y normalización del comentario.
+
+### Autenticación, Roles y Separación de Interfaces
+1. **Rutas sin dependencias:** `/login` y `/registro` son públicas; `/` renderiza el portal del participante y `/admin` el panel del organizador. `/acceso` redirige a login o al inicio del rol. La resolución vive en `app/routing.ts` y usa la History API (`app/navigation.ts`), sin agregar `react-router`.
+2. **Cuentas locales:** `auth/userStorage.ts` persiste las cuentas en `eventovivo_auth_users` y la sesión en `eventovivo_auth_session`. Las contraseñas se guardan como hash PBKDF2-SHA256 con 120.000 iteraciones y salt de 16 bytes; nunca en texto plano. Los eventos `eventovivo:auth-changed` y `eventovivo:users-changed` sincronizan la interfaz.
+3. **Administrador principal:** se crea de forma idempotente con correo `sully.toala@uleam.edu.ec`, usuario `sully.toala` y contraseña inicial `Sully#2026*`. Puede iniciar sesión con usuario o correo. La contraseña seed debe cambiarse antes de un despliegue real.
+4. **Registro de participantes:** el alta valida usuario, contraseña y correo; solo acepta los dominios `gmail.com`, `hotmail.com`, `outlook.com` y `uleam.edu.ec`. No hay verificación por correo ni OTP. Tras registrarse, la sesión se inicia automáticamente como participante.
+5. **Guarda de rutas:** sin sesión, cualquier ruta privada redirige a `/login`; con sesión, cada rol solo accede a su interfaz y es redirigido a la otra si corresponde. Login y registro redirigen al inicio del rol autenticado.
+6. **Gestión de usuarios:** la pestaña *Usuarios* del panel permite buscar cuentas y conceder o revocar el rol de administrador. Un admin no puede cambiar su propio rol y el administrador principal no puede perder el rol. El cambio afecta la sesión activa del usuario objetivo.
+7. **Portal del participante:** `ParticipantPortal` usa la cuenta autenticada (`UserAccount` convertida con `auth/attendee.ts`) y exige sesión para catálogo, reservas, espera, credencial QR y encuesta US-09. Cada usuario ve únicamente sus inscripciones y turnos.
+8. **Aislamiento multiusuario:** `enrollInSession` y `joinWaitlist` reciben `attendeeId`; los duplicados, conflictos horarios y hooks `useEnrollments`/`useWaitlist` se filtran por asistente. Dos cuentas pueden inscribirse en la misma sesión sin bloquearse mutuamente.
+9. **Credenciales reales:** al inscribirse desde el portal, `enrollInSession(sessionId, attendeeId)` emite una credencial US-04 y guarda `qrCredentialToken` en la inscripción. Cada sesión confirmada muestra su propio QR y permite descargarlo como PNG; el lector US-05 lo valida y el check-in habilita la encuesta.
+10. **Cancelación y espera:** `participantActions.ts` cancela inscripciones y abandona listas de espera dentro del cerrojo compartido. Al cancelar, revoca el QR y promueve al siguiente turno (prioridad y luego FIFO) sin bajar el aforo si la plaza se transfiere.
+11. **Limitación documentada:** las inscripciones del portal actualizan el aforo de la sesión y validan su QR en el escáner, pero no aparecen en el modal legacy “Inscripciones” del organizador (`eventovivo_enrolled_attendees`). El escáner resuelve nombres desde las cuentas auth cuando el registro legacy no los conoce. Unificar ambos registros y los componentes aislados `Navbar.tsx`/`SessionManagement.tsx` queda como tarea posterior.
+12. **Verificación:** pruebas de validación, hashing, registro/login, cambio de contraseña, protección del principal, rutas y aislamiento multiusuario. `npm test` (72/72), `npm run lint` y `npm run build` quedan en verde; la cámara se valida manualmente en `localhost` o HTTPS.

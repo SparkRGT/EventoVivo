@@ -6,7 +6,7 @@ import { X, AlertCircle, CheckCircle2, Clock, MapPin, Users, Calendar, Sparkles 
 interface CreateSessionModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSaveSession: (session: Omit<SessionItem, 'id' | 'reserved' | 'status'>) => void;
+  onSaveSession: (session: Omit<SessionItem, 'id' | 'reserved'>) => void;
   existingSessions: SessionItem[];
 }
 

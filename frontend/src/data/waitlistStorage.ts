@@ -72,7 +72,10 @@ function writeWaitlist(entries: WaitlistEntry[]): void {
 }
 
 /** Prioriza las entradas trasladadas por reducción de aforo y preserva su FIFO. */
-function sessionWaitlist(entries: WaitlistEntry[], sessionId: string): WaitlistEntry[] {
+export function getSessionWaitlist(
+  entries: WaitlistEntry[],
+  sessionId: string
+): WaitlistEntry[] {
   return entries
     .filter((entry) => entry.sessionId === sessionId)
     .sort(
@@ -88,13 +91,18 @@ function createId(): string {
   return `wait-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function filterWaitlist(entries: WaitlistEntry[], attendeeId?: string): WaitlistEntry[] {
+  if (!attendeeId) return entries;
+  return entries.filter((entry) => entry.attendeeId === attendeeId);
+}
+
 /**
  * US-06: toma un turno FIFO en una sesión con aforo lleno.
  * La lectura → validación → escritura ocurre dentro de la misma sección crítica
  * que la inscripción (US-02), de modo que el orden de llegada es el orden de
  * los turnos y un participante no puede registrar dos turnos en la misma sesión.
  */
-export function joinWaitlist(sessionId: string): WaitlistResult {
+export function joinWaitlist(sessionId: string, attendeeId?: string): WaitlistResult {
   const lockOwner = createLockOwner('waitlist');
 
   if (!acquireStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner)) {
@@ -120,7 +128,13 @@ export function joinWaitlist(sessionId: string): WaitlistResult {
       };
     }
 
-    if (enrollments.some((enrollment) => enrollment.sessionId === session.id)) {
+    if (
+      enrollments.some(
+        (enrollment) =>
+          enrollment.sessionId === session.id &&
+          (!attendeeId || enrollment.attendeeId === attendeeId)
+      )
+    ) {
       return {
         success: false,
         code: 'ALREADY_ENROLLED',
@@ -136,12 +150,12 @@ export function joinWaitlist(sessionId: string): WaitlistResult {
       };
     }
 
-    const queue: WaitEntry[] = sessionWaitlist(entries, session.id).map((entry) => ({
-      attendeeId: entry.id,
+    const queue: WaitEntry[] = getSessionWaitlist(entries, session.id).map((entry) => ({
+      attendeeId: entry.attendeeId ?? entry.id,
       position: entry.position,
     }));
 
-    const turn = enqueueTurn(queue, session.id);
+    const turn = enqueueTurn(queue, attendeeId ?? session.id);
     if (!turn.ok || turn.position === undefined) {
       return {
         success: false,
@@ -155,6 +169,7 @@ export function joinWaitlist(sessionId: string): WaitlistResult {
       id: createId(),
       seq,
       position: turn.position,
+      attendeeId,
       sessionId: session.id,
       sessionName: session.name,
       date: session.date,
@@ -182,11 +197,12 @@ export function createPromotedEnrollment(
   storage: KeyValueStorage,
   now: Date = new Date()
 ): Enrollment {
+  const attendeeId = entry.attendeeId ?? entry.id;
   const credential = issueCredential(
     {
       id: entry.id,
       sessionId: entry.sessionId,
-      attendeeId: entry.id,
+      attendeeId,
       status: 'confirmada',
     },
     storage,
@@ -197,6 +213,7 @@ export function createPromotedEnrollment(
     id: entry.id,
     sessionId: entry.sessionId,
     sessionName: entry.sessionName,
+    attendeeId,
     date: entry.date,
     startTime: entry.startTime,
     endTime: entry.endTime,
@@ -234,7 +251,7 @@ export function promoteNextWaitlist(sessionId: string): WaitlistPromotionResult 
     }
 
     const entries = readWaitlistFromStorage();
-    const queue = sessionWaitlist(entries, sessionId);
+    const queue = getSessionWaitlist(entries, sessionId);
     if (queue.length === 0) {
       return {
         success: true,
@@ -291,17 +308,20 @@ export function promoteNextWaitlist(sessionId: string): WaitlistPromotionResult 
   }
 }
 
-export function useWaitlist(): WaitlistEntry[] {
-  const [entries, setEntries] = useState<WaitlistEntry[]>(() => readWaitlistFromStorage());
+export function useWaitlist(attendeeId?: string): WaitlistEntry[] {
+  const [entries, setEntries] = useState<WaitlistEntry[]>(() =>
+    filterWaitlist(readWaitlistFromStorage(), attendeeId)
+  );
 
   useEffect(() => {
-    const sync = () => setEntries(readWaitlistFromStorage());
+    const sync = () => setEntries(filterWaitlist(readWaitlistFromStorage(), attendeeId));
     const handleStorage = (event: StorageEvent) => {
       if (event.key === STORAGE_KEY_WAITLIST || event.key === STORAGE_KEY_SESSIONS) {
         sync();
       }
     };
 
+    sync();
     window.addEventListener('storage', handleStorage);
     window.addEventListener(WAITLIST_UPDATED_EVENT, sync);
     window.addEventListener(SESSIONS_UPDATED_EVENT, sync);
@@ -311,7 +331,7 @@ export function useWaitlist(): WaitlistEntry[] {
       window.removeEventListener(WAITLIST_UPDATED_EVENT, sync);
       window.removeEventListener(SESSIONS_UPDATED_EVENT, sync);
     };
-  }, []);
+  }, [attendeeId]);
 
   return entries;
 }

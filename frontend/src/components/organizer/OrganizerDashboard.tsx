@@ -6,6 +6,8 @@ import type {
   RealtimeMetrics,
 } from '../../types/organizer';
 import type { QRScanResult } from '../../types';
+import type { AuthResult, UserAccount } from '../../auth/types';
+import { readUsers } from '../../auth/userStorage';
 import {
   DEFAULT_SESSIONS,
   readSessionsFromStorage,
@@ -13,6 +15,7 @@ import {
   SESSIONS_UPDATED_EVENT,
   STORAGE_KEY_SESSIONS,
 } from '../../data/agendaStorage';
+import { deleteSessionData } from '../../data/sessionAdminStorage';
 import { CHECKINS_KEY, readCheckIns, validateCheckIn } from '../../data/checkIn';
 import { averageRating, useSatisfaction } from '../../data/satisfaction';
 import {
@@ -40,10 +43,13 @@ import { CreateSessionModal } from './CreateSessionModal';
 import { EditSessionModal } from './EditSessionModal';
 import { MetricsDashboard } from './MetricsDashboard';
 import { QRScannerView } from './QRScannerView';
+import { UsersView } from './UsersView';
+import { ChangePasswordModal } from '../auth/ChangePasswordModal';
 import { 
   Calendar, 
   UserCheck, 
   Users, 
+  UserCog,
   BarChart3, 
   Bell, 
   Plus, 
@@ -58,7 +64,12 @@ import {
   Ban,
   XCircle,
   AlertTriangle,
-  X
+  KeyRound,
+  LogOut,
+  X,
+  Eye,
+  EyeOff,
+  Trash2
 } from 'lucide-react';
 
 const STORAGE_KEY_SCANS = 'eventovivo_recent_scans';
@@ -119,25 +130,27 @@ const DEFAULT_SCANS: QRScanAccess[] = [
   },
 ];
 
-export const OrganizerDashboard: React.FC = () => {
+interface OrganizerDashboardProps {
+  currentUser: UserAccount;
+  onLogout: () => void;
+  onChangePassword: (currentPassword: string, newPassword: string) => Promise<AuthResult>;
+}
+
+export const OrganizerDashboard: React.FC<OrganizerDashboardProps> = ({
+  currentUser,
+  onLogout,
+  onChangePassword,
+}) => {
   // Navigation active tab (Agenda remains the primary view)
-  const [activeNav, setActiveNav] = useState<'agenda' | 'acreditacion' | 'espera' | 'estadisticas'>('agenda');
+  const [activeNav, setActiveNav] = useState<
+    'agenda' | 'acreditacion' | 'espera' | 'estadisticas' | 'usuarios'
+  >('agenda');
+  const [passwordOpen, setPasswordOpen] = useState(false);
 
   // Load sessions from localStorage or fallback to defaults
-  const [sessions, setSessions] = useState<SessionItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_SESSIONS);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch (err) {
-      console.warn('Error reading sessions from localStorage:', err);
-    }
-    return DEFAULT_SESSIONS;
-  });
+  const [sessions, setSessions] = useState<SessionItem[]>(() =>
+    readSessionsFromStorage()
+  );
 
   // Load registered attendees from localStorage
   const [attendees, setAttendees] = useState<EnrolledAttendee[]>(() => {
@@ -181,18 +194,21 @@ export const OrganizerDashboard: React.FC = () => {
   });
 
   // US-05: bitácora de validaciones QR (check-ins reales persistidos)
-  const [scanLog, setScanLog] = useState<QRScanResult[]>(() =>
-    readCheckIns(localStorage).map((checkIn) => ({
+  const [scanLog, setScanLog] = useState<QRScanResult[]>(() => {
+    const knownUsers = readUsers();
+    return readCheckIns(localStorage).map((checkIn) => ({
       token: checkIn.token,
       attendeeName:
-        attendees.find((a) => a.id === checkIn.attendeeId)?.name ?? checkIn.attendeeId,
+        attendees.find((a) => a.id === checkIn.attendeeId)?.name ??
+        knownUsers.find((user) => user.id === checkIn.attendeeId)?.username ??
+        checkIn.attendeeId,
       sessionTitle:
         sessions.find((s) => s.id === checkIn.sessionId)?.name ?? checkIn.sessionId,
       status: 'valid' as const,
       scannedAt: new Date(checkIn.checkedInAt).toLocaleTimeString(),
       gatekeeper: 'Terminal Web QR',
-    }))
-  );
+    }));
+  });
   const [checkIns, setCheckIns] = useState(() => readCheckIns(localStorage));
   const [lastScan, setLastScan] = useState<QRScanResult | null>(null);
 
@@ -229,13 +245,17 @@ export const OrganizerDashboard: React.FC = () => {
     const attendee = credential
       ? attendees.find((item) => item.id === credential.attendeeId)
       : undefined;
+    const authUser = credential
+      ? readUsers().find((user) => user.id === credential.attendeeId)
+      : undefined;
     const session = credential
       ? sessions.find((item) => item.id === credential.sessionId)
       : undefined;
 
     const scan: QRScanResult = {
       token,
-      attendeeName: attendee?.name ?? 'Desconocido / Token No Encontrado',
+      attendeeName:
+        attendee?.name ?? authUser?.username ?? 'Desconocido / Token No Encontrado',
       sessionTitle:
         session?.name ?? (result.status === 'invalid_token' ? 'Acceso Denegado' : 'Sesión'),
       status: result.status,
@@ -286,12 +306,17 @@ export const OrganizerDashboard: React.FC = () => {
 
   // Modal State for Cancelar Inscripción y Liberar Cupo
   const [selectedSessionForManage, setSelectedSessionForManage] = useState<SessionItem | null>(null);
+  const [showHiddenSessions, setShowHiddenSessions] = useState(false);
 
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [bannerIsError, setBannerIsError] = useState(false);
 
-  const totalCapacity = sessions.reduce((total, session) => total + session.capacity, 0);
-  const totalReserved = sessions.reduce((total, session) => total + session.reserved, 0);
+  const activeSessions = sessions.filter((session) => !session.hidden);
+  const hiddenSessionsCount = sessions.length - activeSessions.length;
+  const displayedSessions = showHiddenSessions ? sessions : activeSessions;
+
+  const totalCapacity = activeSessions.reduce((total, session) => total + session.capacity, 0);
+  const totalReserved = activeSessions.reduce((total, session) => total + session.reserved, 0);
   const metrics: RealtimeMetrics = {
     totalOccupancyPercentage:
       totalCapacity > 0 ? Math.round((totalReserved / totalCapacity) * 100) : 0,
@@ -314,7 +339,7 @@ export const OrganizerDashboard: React.FC = () => {
       </div>
 
       <div className="divide-y divide-slate-100">
-        {sessions.map((session) => {
+        {activeSessions.map((session) => {
           const sessionResponses = satisfactionResponses.filter(
             (response) => response.sessionId === session.id
           );
@@ -353,12 +378,11 @@ export const OrganizerDashboard: React.FC = () => {
   );
 
   // Handler for creating a session with local persistence
-  const handleSaveSession = (newSessionData: Omit<SessionItem, 'id' | 'reserved' | 'status'>) => {
+  const handleSaveSession = (newSessionData: Omit<SessionItem, 'id' | 'reserved'>) => {
     const newSession: SessionItem = {
       ...newSessionData,
       id: `ses-${Date.now().toString().slice(-4)}`,
       reserved: 0,
-      status: 'normal',
     };
 
     setSessions((prev) => [newSession, ...prev]);
@@ -456,7 +480,6 @@ export const OrganizerDashboard: React.FC = () => {
       waitlistCount: readWaitlistFromStorage().filter(
         (entry) => entry.sessionId === targetSession.id
       ).length,
-      status: newReserved >= targetSession.capacity ? 'lleno' : 'normal',
     };
 
     setSessions((prev) =>
@@ -520,7 +543,6 @@ export const OrganizerDashboard: React.FC = () => {
     const updatedSession: SessionItem = {
       ...targetSession,
       reserved: newReserved,
-      status: newReserved >= targetSession.capacity ? 'lleno' : 'normal',
     };
 
     setSessions((prev) =>
@@ -530,6 +552,61 @@ export const OrganizerDashboard: React.FC = () => {
 
     setSuccessBanner(`Inscripción de ${attendee.name} restaurada.`);
     setTimeout(() => setSuccessBanner(null), 4000);
+  };
+
+  const handleToggleSessionVisibility = (targetSession: SessionItem) => {
+    const hidden = !targetSession.hidden;
+    setSessions((previous) =>
+      previous.map((session) =>
+        session.id === targetSession.id ? { ...session, hidden } : session
+      )
+    );
+    setSelectedSessionForManage((current) =>
+      current?.id === targetSession.id ? { ...current, hidden } : current
+    );
+    setBannerIsError(false);
+    setSuccessBanner(
+      hidden
+        ? `Sesión «${targetSession.name}» oculta para los participantes.`
+        : `Sesión «${targetSession.name}» visible nuevamente en el catálogo.`
+    );
+    setTimeout(() => setSuccessBanner(null), 5000);
+  };
+
+  const handleDeleteSession = (targetSession: SessionItem) => {
+    const confirmed = window.confirm(
+      `¿Eliminar definitivamente «${targetSession.name}»? También se borrarán sus inscripciones, lista de espera, credenciales, check-ins y encuestas asociadas.`
+    );
+    if (!confirmed) return;
+
+    const result = deleteSessionData(targetSession.id);
+    if (!result.success) {
+      setBannerIsError(true);
+      setSuccessBanner(result.message);
+      return;
+    }
+
+    setSessions((previous) =>
+      previous.filter((session) => session.id !== targetSession.id)
+    );
+    setAttendees((previous) =>
+      previous.filter((attendee) => attendee.sessionId !== targetSession.id)
+    );
+    setCheckIns((previous) =>
+      previous.filter((checkIn) => checkIn.sessionId !== targetSession.id)
+    );
+    setScanLog((previous) =>
+      previous.filter((scan) => scan.sessionTitle !== targetSession.name)
+    );
+    setSessionToEdit((current) => (current?.id === targetSession.id ? null : current));
+    setSelectedSessionForManage((current) =>
+      current?.id === targetSession.id ? null : current
+    );
+    setBannerIsError(false);
+    setSuccessBanner(
+      `${result.message} Se eliminaron ${result.removedEnrollments} inscripción(es), ${result.removedWaitlist} turno(s) de espera y ${result.removedCheckIns} check-in(s).`
+    );
+    setTimeout(() => setSuccessBanner(null), 8000);
   };
 
   // Reset to initial demo data
@@ -625,6 +702,18 @@ export const OrganizerDashboard: React.FC = () => {
               <BarChart3 className="w-4 h-4 text-slate-400" />
               <span>Estadísticas</span>
             </button>
+
+            <button
+              onClick={() => setActiveNav('usuarios')}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all cursor-pointer ${
+                activeNav === 'usuarios'
+                  ? 'bg-[#152e53] text-white font-semibold shadow-inner'
+                  : 'text-slate-400 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <UserCog className="w-4 h-4 text-slate-400" />
+              <span>Usuarios</span>
+            </button>
           </nav>
         </div>
 
@@ -656,6 +745,26 @@ export const OrganizerDashboard: React.FC = () => {
 
           {/* Header Actions: Profile Avatar in Neutral Gray */}
           <div className="flex items-center gap-3">
+            <div className="hidden text-right md:block">
+              <p className="text-[11px] font-semibold text-slate-700">{currentUser.username}</p>
+              <p className="text-[10px] text-slate-400">{currentUser.email}</p>
+            </div>
+            <button
+              onClick={() => setPasswordOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
+              title="Cambiar contraseña"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Contraseña</span>
+            </button>
+            <button
+              onClick={onLogout}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
+              title="Cerrar sesión"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Salir</span>
+            </button>
             <button className="relative p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-50 cursor-pointer">
               <Bell className="w-4 h-4" />
               <span className="absolute top-1 right-1 w-2 h-2 bg-rose-500 rounded-full" />
@@ -663,7 +772,7 @@ export const OrganizerDashboard: React.FC = () => {
             <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
               <div 
                 className="w-8 h-8 rounded-full bg-slate-200 text-slate-500 flex items-center justify-center font-medium ring-2 ring-slate-300/80 shadow-xs"
-                title="Organizador (Perfil)"
+                title={`${currentUser.username} (Administrador)`}
               >
                 <User className="w-4 h-4 text-slate-500" />
               </div>
@@ -696,7 +805,9 @@ export const OrganizerDashboard: React.FC = () => {
             </div>
           )}
 
-          {activeNav === 'acreditacion' ? (
+          {activeNav === 'usuarios' ? (
+            <UsersView currentUser={currentUser} />
+          ) : activeNav === 'acreditacion' ? (
             <QRScannerView
               recentScans={scanLog}
               onScan={handleScan}
@@ -785,7 +896,7 @@ export const OrganizerDashboard: React.FC = () => {
                     Sesiones Programadas
                   </span>
                   <div className="text-2xl font-black text-slate-900 mt-0.5">
-                    {sessions.length}
+                    {activeSessions.length}
                   </div>
                 </div>
                 <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-100 flex items-center justify-center text-sky-600">
@@ -855,22 +966,44 @@ export const OrganizerDashboard: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Left Box: Gestión de Sesiones */}
             <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-100 shadow-xs p-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-bold text-slate-900">
                     Gestión de Sesiones
                   </h3>
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">
-                    {sessions.length} sesiones
+                    {activeSessions.length} activas
                   </span>
+                  {hiddenSessionsCount > 0 && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-semibold">
+                      {hiddenSessionsCount} ocultas
+                    </span>
+                  )}
                 </div>
-                <button
-                  onClick={() => setIsModalOpen(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#0c1e38] hover:bg-[#152e53] text-white rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Crear Sesión</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {hiddenSessionsCount > 0 && (
+                    <button
+                      onClick={() => setShowHiddenSessions((current) => !current)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      {showHiddenSessions ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {showHiddenSessions ? 'Ocultar inactivas' : 'Mostrar ocultas'}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setIsModalOpen(true)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[#0c1e38] hover:bg-[#152e53] text-white rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Crear Sesión</span>
+                  </button>
+                </div>
               </div>
 
               {/* Table of Sessions */}
@@ -882,14 +1015,33 @@ export const OrganizerDashboard: React.FC = () => {
                       <th className="py-2.5 font-semibold text-slate-500">Horario</th>
                       <th className="py-2.5 font-semibold text-slate-500">Ubicación</th>
                       <th className="py-2.5 font-semibold text-slate-500">Cupos</th>
-                      <th className="py-2.5 font-semibold text-slate-500 text-right">Estado</th>
+                      <th className="py-2.5 font-semibold text-slate-500 text-right">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-50">
-                    {sessions.map((session) => (
-                      <tr key={session.id} className="hover:bg-slate-50/60 transition-colors">
+                    {displayedSessions.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-500">
+                          No hay sesiones para mostrar.
+                        </td>
+                      </tr>
+                    )}
+                    {displayedSessions.map((session) => (
+                      <tr
+                        key={session.id}
+                        className={`transition-colors ${
+                          session.hidden ? 'bg-slate-50/80 opacity-70' : 'hover:bg-slate-50/60'
+                        }`}
+                      >
                         <td className="py-3 pr-2 font-medium text-slate-800">
-                          {session.name}
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            {session.name}
+                            {session.hidden && (
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                Oculta
+                              </span>
+                            )}
+                          </span>
                         </td>
                         <td className="py-3 px-2 text-slate-500 font-mono text-[11px]">
                           {session.startTime} - {session.endTime}
@@ -909,11 +1061,6 @@ export const OrganizerDashboard: React.FC = () => {
                             }`}
                           >
                             {session.reserved}/{session.capacity}
-                            {session.reserved >= session.capacity && (
-                              <span className="text-[10px] text-rose-500 font-normal ml-1">
-                                (Lleno)
-                              </span>
-                            )}
                           </span>
                         </td>
                         <td className="py-3 pl-2 text-right">
@@ -932,6 +1079,26 @@ export const OrganizerDashboard: React.FC = () => {
                             >
                               Inscripciones
                             </button>
+                            <button
+                              onClick={() => handleToggleSessionVisibility(session)}
+                              className="rounded-lg border border-amber-200 p-1.5 text-amber-700 transition-colors hover:bg-amber-50 cursor-pointer"
+                              title={session.hidden ? 'Mostrar sesión' : 'Ocultar sesión'}
+                              aria-label={session.hidden ? 'Mostrar sesión' : 'Ocultar sesión'}
+                            >
+                              {session.hidden ? (
+                                <Eye className="w-3.5 h-3.5" />
+                              ) : (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              onClick={() => handleDeleteSession(session)}
+                              className="rounded-lg border border-rose-200 p-1.5 text-rose-700 transition-colors hover:bg-rose-50 cursor-pointer"
+                              title="Eliminar sesión definitivamente"
+                              aria-label="Eliminar sesión definitivamente"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -942,15 +1109,14 @@ export const OrganizerDashboard: React.FC = () => {
 
               {/* Table Pagination */}
               <div className="pt-2 flex items-center justify-between text-xs text-slate-400 border-t border-slate-100">
-                <span className="text-[11px]">Showing soc: 1 / 10</span>
-                <div className="flex items-center gap-1">
-                  <button className="p-1 rounded border border-slate-200 hover:bg-slate-50 text-slate-400 cursor-pointer">
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <button className="p-1 rounded border border-slate-200 hover:bg-slate-50 text-slate-400 cursor-pointer">
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                <span className="text-[11px]">
+                  Mostrando {displayedSessions.length} de {sessions.length} sesiones
+                </span>
+                {hiddenSessionsCount > 0 && (
+                  <span className="text-[11px] text-amber-700">
+                    {hiddenSessionsCount} oculta(s) para participantes
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1171,6 +1337,12 @@ export const OrganizerDashboard: React.FC = () => {
           </div>
         </div>
       )}
+
+      <ChangePasswordModal
+        open={passwordOpen}
+        onClose={() => setPasswordOpen(false)}
+        onSubmit={onChangePassword}
+      />
     </div>
   );
 };

@@ -4,7 +4,6 @@ import type { SatisfactionResponse } from '../../data/satisfaction';
 import { averageRating, saveSatisfaction, useSatisfaction } from '../../data/satisfaction';
 import { readCheckIns } from '../../data/checkIn';
 import { useAgendaSessions } from '../../data/agendaStorage';
-import { CURRENT_PARTICIPANT } from '../../data/participantIdentity';
 import {
   Star,
   MessageSquare,
@@ -32,8 +31,9 @@ function formatTimestamp(iso?: string): string {
 
 const SurveyCard: React.FC<{
   session: Session;
+  attendeeId: string;
   existing: SatisfactionResponse | null;
-}> = ({ session, existing }) => {
+}> = ({ session, attendeeId, existing }) => {
   const [rating, setRating] = useState<number>(existing?.rating ?? 0);
   const [comment, setComment] = useState<string>(existing?.comment ?? '');
   const [editingOverride, setEditingOverride] = useState<boolean | null>(null);
@@ -48,7 +48,7 @@ const SurveyCard: React.FC<{
     const result = saveSatisfaction(
       {
         sessionId: session.id,
-        attendeeId: CURRENT_PARTICIPANT.id,
+        attendeeId,
         rating,
         comment,
       },
@@ -243,20 +243,26 @@ const SurveyCard: React.FC<{
   );
 };
 
-export const SatisfactionSurvey: React.FC = () => {
+interface SatisfactionSurveyProps {
+  attendeeId: string;
+  attendeeName: string;
+}
+
+export const SatisfactionSurvey: React.FC<SatisfactionSurveyProps> = ({
+  attendeeId,
+  attendeeName,
+}) => {
   const sessions = useAgendaSessions();
   const responses = useSatisfaction();
 
   const attendedSessionIds = new Set(
     readCheckIns(localStorage)
-      .filter((checkIn) => checkIn.attendeeId === CURRENT_PARTICIPANT.id)
+      .filter((checkIn) => checkIn.attendeeId === attendeeId)
       .map((checkIn) => checkIn.sessionId)
   );
 
   const attendedSessions = sessions.filter((session) => attendedSessionIds.has(session.id));
-  const myResponses = responses.filter(
-    (response) => response.attendeeId === CURRENT_PARTICIPANT.id
-  );
+  const myResponses = responses.filter((response) => response.attendeeId === attendeeId);
   const globalAverage = averageRating(myResponses);
 
   return (
@@ -272,7 +278,7 @@ export const SatisfactionSurvey: React.FC = () => {
             </h3>
           </div>
           <p className="text-xs text-slate-600 max-w-2xl">
-            Hola {CURRENT_PARTICIPANT.fullName}. Solo puedes calificar sesiones donde tu QR fue
+            Hola {attendeeName}. Solo puedes calificar sesiones donde tu QR fue
             validado en puerta. La calificación va del 1 al 5 y puedes editar tu respuesta cuando
             quieras.
           </p>
@@ -299,6 +305,7 @@ export const SatisfactionSurvey: React.FC = () => {
             <SurveyCard
               key={session.id}
               session={session}
+              attendeeId={attendeeId}
               existing={
                 myResponses.find((response) => response.sessionId === session.id) ?? null
               }

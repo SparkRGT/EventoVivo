@@ -8,6 +8,7 @@ import {
   readSessionsFromStorage,
 } from './agendaStorage';
 import { findScheduleConflict, hasFreeSeat } from '../utils/enrollmentValidation';
+import { issueCredential } from './credential';
 import {
   acquireStorageLock,
   createLockOwner,
@@ -26,6 +27,7 @@ export type EnrollmentResultCode =
   | 'TIME_CONFLICT'
   | 'ALREADY_ENROLLED'
   | 'SESSION_NOT_FOUND'
+  | 'CREDENTIAL_ERROR'
   | 'BUSY';
 
 export interface EnrollmentResult {
@@ -72,12 +74,17 @@ function createId(): string {
   return `enr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function filterEnrollments(enrollments: Enrollment[], attendeeId?: string): Enrollment[] {
+  if (!attendeeId) return enrollments;
+  return enrollments.filter((enrollment) => enrollment.attendeeId === attendeeId);
+}
+
 /**
  * US-02: inscribe al participante asignando una única plaza.
  * Toda la lectura → validación → escritura ocurre dentro de una sección
  * crítica, de modo que la última plaza solo puede asignarse una vez.
  */
-export function enrollInSession(sessionId: string): EnrollmentResult {
+export function enrollInSession(sessionId: string, attendeeId?: string): EnrollmentResult {
   const lockOwner = createLockOwner('enrollment');
 
   if (!acquireStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner)) {
@@ -103,7 +110,13 @@ export function enrollInSession(sessionId: string): EnrollmentResult {
       };
     }
 
-    if (enrollments.some((enrollment) => enrollment.sessionId === session.id)) {
+    if (
+      enrollments.some(
+        (enrollment) =>
+          enrollment.sessionId === session.id &&
+          (!attendeeId || enrollment.attendeeId === attendeeId)
+      )
+    ) {
       return {
         success: false,
         code: 'ALREADY_ENROLLED',
@@ -119,7 +132,7 @@ export function enrollInSession(sessionId: string): EnrollmentResult {
       };
     }
 
-    const conflict = findScheduleConflict(session, enrollments);
+    const conflict = findScheduleConflict(session, filterEnrollments(enrollments, attendeeId));
     if (conflict) {
       return {
         success: false,
@@ -128,24 +141,49 @@ export function enrollInSession(sessionId: string): EnrollmentResult {
       };
     }
 
+    const enrollmentId = createId();
+    let qrCredentialToken: string | undefined;
+
+    if (attendeeId) {
+      try {
+        const credential = issueCredential(
+          {
+            id: enrollmentId,
+            sessionId: session.id,
+            attendeeId,
+            status: 'confirmada',
+          },
+          localStorage
+        );
+        qrCredentialToken = credential.token;
+      } catch {
+        return {
+          success: false,
+          code: 'CREDENTIAL_ERROR',
+          message:
+            'No se pudo emitir la credencial QR de esta inscripción. Intenta reservar nuevamente.',
+        };
+      }
+    }
+
     const enrollment: Enrollment = {
-      id: createId(),
+      id: enrollmentId,
       sessionId: session.id,
       sessionName: session.name,
+      attendeeId,
       date: session.date,
       startTime: session.startTime,
       endTime: session.endTime,
       location: session.location,
       enrolledAt: new Date().toISOString(),
+      qrCredentialToken,
     };
 
     const updatedSessions = sessions.map((item) => {
       if (item.id !== session.id) return item;
-      const reserved = Math.min(item.capacity, item.reserved + 1);
       return {
         ...item,
-        reserved,
-        status: reserved >= item.capacity ? ('lleno' as const) : item.status,
+        reserved: Math.min(item.capacity, item.reserved + 1),
       };
     });
 
@@ -166,19 +204,21 @@ export function enrollInSession(sessionId: string): EnrollmentResult {
   }
 }
 
-export function useEnrollments(): Enrollment[] {
+export function useEnrollments(attendeeId?: string): Enrollment[] {
   const [enrollments, setEnrollments] = useState<Enrollment[]>(() =>
-    readEnrollmentsFromStorage()
+    filterEnrollments(readEnrollmentsFromStorage(), attendeeId)
   );
 
   useEffect(() => {
-    const sync = () => setEnrollments(readEnrollmentsFromStorage());
+    const sync = () =>
+      setEnrollments(filterEnrollments(readEnrollmentsFromStorage(), attendeeId));
     const handleStorage = (event: StorageEvent) => {
       if (event.key === STORAGE_KEY_ENROLLMENTS || event.key === STORAGE_KEY_SESSIONS) {
         sync();
       }
     };
 
+    sync();
     window.addEventListener('storage', handleStorage);
     window.addEventListener(ENROLLMENTS_UPDATED_EVENT, sync);
     window.addEventListener(SESSIONS_UPDATED_EVENT, sync);
@@ -188,7 +228,7 @@ export function useEnrollments(): Enrollment[] {
       window.removeEventListener(ENROLLMENTS_UPDATED_EVENT, sync);
       window.removeEventListener(SESSIONS_UPDATED_EVENT, sync);
     };
-  }, []);
+  }, [attendeeId]);
 
   return enrollments;
 }

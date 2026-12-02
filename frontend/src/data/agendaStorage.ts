@@ -4,6 +4,15 @@ import type { SessionItem } from '../types/organizer';
 
 export const STORAGE_KEY_SESSIONS = 'eventovivo_organizer_sessions';
 export const SESSIONS_UPDATED_EVENT = 'eventovivo:sessions-updated';
+const SESSIONS_SEED_MIGRATION_KEY = 'eventovivo_sessions_seed_v2';
+
+const LEGACY_SEEDED_RESERVATIONS: Record<string, number> = {
+  'ses-01': 30,
+  'ses-02': 30,
+  'ses-03': 30,
+  'ses-04': 19,
+  'ses-05': 12,
+};
 
 export const DEFAULT_SESSIONS: SessionItem[] = [
   {
@@ -14,8 +23,7 @@ export const DEFAULT_SESSIONS: SessionItem[] = [
     date: '2026-11-18',
     location: 'Manabí',
     capacity: 30,
-    reserved: 30,
-    status: 'lleno',
+    reserved: 0,
   },
   {
     id: 'ses-02',
@@ -25,8 +33,7 @@ export const DEFAULT_SESSIONS: SessionItem[] = [
     date: '2026-11-18',
     location: 'Software 2',
     capacity: 30,
-    reserved: 30,
-    status: 'lleno',
+    reserved: 0,
   },
   {
     id: 'ses-03',
@@ -36,8 +43,7 @@ export const DEFAULT_SESSIONS: SessionItem[] = [
     date: '2026-11-18',
     location: 'Manabí',
     capacity: 30,
-    reserved: 30,
-    status: 'normal',
+    reserved: 0,
   },
   {
     id: 'ses-04',
@@ -47,8 +53,7 @@ export const DEFAULT_SESSIONS: SessionItem[] = [
     date: '2026-11-19',
     location: 'Lab de Software 1',
     capacity: 20,
-    reserved: 19,
-    status: 'normal',
+    reserved: 0,
   },
   {
     id: 'ses-05',
@@ -58,8 +63,7 @@ export const DEFAULT_SESSIONS: SessionItem[] = [
     date: '2026-11-19',
     location: 'Auditorio Principal',
     capacity: 40,
-    reserved: 12,
-    status: 'normal',
+    reserved: 0,
   },
 ];
 
@@ -74,8 +78,33 @@ function isSessionItem(value: unknown): value is SessionItem {
     typeof item.date === 'string' &&
     typeof item.location === 'string' &&
     typeof item.capacity === 'number' &&
-    typeof item.reserved === 'number'
+    typeof item.reserved === 'number' &&
+    (item.hidden === undefined || typeof item.hidden === 'boolean')
   );
+}
+
+function normalizeSeededReservations(sessions: SessionItem[]): SessionItem[] {
+  try {
+    if (localStorage.getItem(SESSIONS_SEED_MIGRATION_KEY) === '1') return sessions;
+
+    let changed = false;
+    const normalized = sessions.map((session) => {
+      const legacyReserved = LEGACY_SEEDED_RESERVATIONS[session.id];
+      if (legacyReserved === undefined || session.reserved !== legacyReserved) {
+        return session;
+      }
+      changed = true;
+      return { ...session, reserved: 0 };
+    });
+
+    if (changed) {
+      localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(normalized));
+    }
+    localStorage.setItem(SESSIONS_SEED_MIGRATION_KEY, '1');
+    return normalized;
+  } catch {
+    return sessions;
+  }
 }
 
 export function readSessionsFromStorage(): SessionItem[] {
@@ -84,12 +113,28 @@ export function readSessionsFromStorage(): SessionItem[] {
     if (!saved) return DEFAULT_SESSIONS;
     const parsed: unknown = JSON.parse(saved);
     if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isSessionItem)) {
-      return parsed;
+      return normalizeSeededReservations(parsed);
     }
   } catch {
     return DEFAULT_SESSIONS;
   }
   return DEFAULT_SESSIONS;
+}
+
+export function setSessionHidden(sessionId: string, hidden: boolean): SessionItem | null {
+  const sessions = readSessionsFromStorage();
+  let updated: SessionItem | null = null;
+  const next = sessions.map((session) => {
+    if (session.id !== sessionId) return session;
+    updated = { ...session, hidden };
+    return updated;
+  });
+
+  if (!updated) return null;
+
+  localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(next));
+  publishSessionsUpdated();
+  return updated;
 }
 
 export function toCatalogSession(item: SessionItem): Session {
@@ -124,13 +169,17 @@ export function publishSessionsUpdated(): void {
   window.dispatchEvent(new Event(SESSIONS_UPDATED_EVENT));
 }
 
+function readVisibleCatalogSessions(): Session[] {
+  return readSessionsFromStorage()
+    .filter((session) => !session.hidden)
+    .map(toCatalogSession);
+}
+
 export function useAgendaSessions(): Session[] {
-  const [sessions, setSessions] = useState<Session[]>(() =>
-    readSessionsFromStorage().map(toCatalogSession)
-  );
+  const [sessions, setSessions] = useState<Session[]>(() => readVisibleCatalogSessions());
 
   useEffect(() => {
-    const sync = () => setSessions(readSessionsFromStorage().map(toCatalogSession));
+    const sync = () => setSessions(readVisibleCatalogSessions());
     const handleStorage = (event: StorageEvent) => {
       if (event.key === STORAGE_KEY_SESSIONS) sync();
     };
