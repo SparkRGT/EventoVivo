@@ -39,6 +39,8 @@ export interface Enrollment {
   endTime: string;
   location: string;
   enrolledAt: string;
+  qrCredentialToken?: string;
+  promotedFromWaitlist?: boolean;
 }
 
 export interface WaitlistEntry {

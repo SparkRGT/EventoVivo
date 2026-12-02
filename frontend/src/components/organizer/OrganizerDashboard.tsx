@@ -1,5 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import type { SessionItem, QRScanAccess } from '../../types/organizer';
+import type {
+  EnrolledAttendee,
+  SessionItem,
+  QRScanAccess,
+  RealtimeMetrics,
+} from '../../types/organizer';
 import type { QRScanResult } from '../../types';
 import {
   DEFAULT_SESSIONS,
@@ -9,12 +14,23 @@ import {
   STORAGE_KEY_SESSIONS,
 } from '../../data/agendaStorage';
 import { CHECKINS_KEY, readCheckIns, validateCheckIn } from '../../data/checkIn';
-import { useWaitlist } from '../../data/waitlistStorage';
 import {
+  CREDENTIALS_KEY,
   reinstateCredential,
   revokeCredentialByAttendee,
   seedCredentialsFromAttendees,
 } from '../../data/credential';
+import {
+  promoteNextWaitlist,
+  readWaitlistFromStorage,
+  STORAGE_KEY_WAITLIST,
+  WAITLIST_UPDATED_EVENT,
+  useWaitlist,
+} from '../../data/waitlistStorage';
+import {
+  ENROLLMENTS_UPDATED_EVENT,
+  STORAGE_KEY_ENROLLMENTS,
+} from '../../data/enrollmentStorage';
 import { CreateSessionModal } from './CreateSessionModal';
 import { MetricsDashboard } from './MetricsDashboard';
 import { QRScannerView } from './QRScannerView';
@@ -41,17 +57,6 @@ import {
 const STORAGE_KEY_SCANS = 'eventovivo_recent_scans';
 const STORAGE_KEY_ATTENDEES = 'eventovivo_enrolled_attendees';
 const STORAGE_KEY_REVOKED = 'eventovivo_revoked_tokens';
-
-export interface EnrolledAttendee {
-  id: string;
-  name: string;
-  email: string;
-  sessionId: string;
-  sessionName: string;
-  qrCodeToken: string;
-  status: 'confirmado' | 'cancelado';
-  cancelledAt?: string;
-}
 
 const DEFAULT_ATTENDEES: EnrolledAttendee[] = [
   {
@@ -133,9 +138,7 @@ export const OrganizerDashboard: React.FC = () => {
       const saved = localStorage.getItem(STORAGE_KEY_ATTENDEES);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch (err) {
       console.warn('Error reading attendees from localStorage:', err);
@@ -276,15 +279,17 @@ export const OrganizerDashboard: React.FC = () => {
   const [selectedSessionForManage, setSelectedSessionForManage] = useState<SessionItem | null>(null);
 
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const [bannerIsError, setBannerIsError] = useState(false);
 
   const totalCapacity = sessions.reduce((total, session) => total + session.capacity, 0);
   const totalReserved = sessions.reduce((total, session) => total + session.reserved, 0);
-  const metrics = {
+  const metrics: RealtimeMetrics = {
     totalOccupancyPercentage:
       totalCapacity > 0 ? Math.round((totalReserved / totalCapacity) * 100) : 0,
     qrAttendanceCurrent: checkIns.length,
     qrAttendanceTotal: totalReserved,
     waitlistCount: waitlist.length,
+    satisfactionScore: 0.0,
   };
 
   // Handler for creating a session with local persistence
@@ -297,6 +302,7 @@ export const OrganizerDashboard: React.FC = () => {
     };
 
     setSessions((prev) => [newSession, ...prev]);
+    setBannerIsError(false);
     setSuccessBanner(`¡Sesión "${newSession.name}" guardada localmente con cupo de ${newSession.capacity} plazas en ${newSession.location}!`);
 
     setTimeout(() => {
@@ -309,24 +315,37 @@ export const OrganizerDashboard: React.FC = () => {
     setSelectedSessionForManage(session);
   };
 
-  // Function to execute: Cancelar inscripción, invalidar QR previo y liberar plaza disponible
+  // Cancel the registration and promote the first person in the session's FIFO queue.
   const handleCancelRegistration = (attendee: EnrolledAttendee, targetSession: SessionItem) => {
-    const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    let promotion: ReturnType<typeof promoteNextWaitlist>;
+    try {
+      promotion = promoteNextWaitlist(targetSession.id);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Error desconocido';
+      setBannerIsError(true);
+      setSuccessBanner(`No se pudo promover la lista de espera: ${reason}`);
+      return;
+    }
 
-    // 1. Cambia estado a cancelado
-    const updatedAttendees = attendees.map((a) => {
-      if (a.id === attendee.id) {
-        return {
-          ...a,
-          status: 'cancelado' as const,
-          cancelledAt: timestamp,
-        };
-      }
-      return a;
-    });
+    if (!promotion.success) {
+      setBannerIsError(true);
+      setSuccessBanner(promotion.message);
+      return;
+    }
+    if (promotion.code === 'OK' && (!promotion.entry || !promotion.enrollment?.qrCredentialToken)) {
+      setBannerIsError(true);
+      setSuccessBanner('No se pudo completar la promoción con una credencial QR.');
+      return;
+    }
+
+    const updatedAttendees = attendees.map((item) =>
+      item.id === attendee.id
+        ? { ...item, status: 'cancelado' as const, cancelledAt: new Date().toISOString() }
+        : item
+    );
     setAttendees(updatedAttendees);
 
-    // 2. Invalida QR previo (almacena en tokens revocados)
+    // Keep legacy QR tokens revoked for the existing scanner flow.
     try {
       const raw = localStorage.getItem(STORAGE_KEY_REVOKED);
       const revokedList: string[] = raw ? JSON.parse(raw) : [];
@@ -338,15 +357,18 @@ export const OrganizerDashboard: React.FC = () => {
       console.error(e);
     }
 
-    // 2b. Revoca la credencial US-04 para que el escáner rechace el QR cancelado
+    const newReserved = promotion.entry
+      ? targetSession.reserved
+      : Math.max(0, targetSession.reserved - 1);
     revokeCredentialByAttendee(attendee.id, attendee.sessionId, localStorage);
 
-    // 3. Libera plaza disponible en la sesión asociada
-    const newReserved = Math.max(0, targetSession.reserved - 1);
     const updatedSession: SessionItem = {
       ...targetSession,
       reserved: newReserved,
-      status: newReserved < targetSession.capacity ? 'normal' : targetSession.status,
+      waitlistCount: readWaitlistFromStorage().filter(
+        (entry) => entry.sessionId === targetSession.id
+      ).length,
+      status: newReserved >= targetSession.capacity ? 'lleno' : 'normal',
     };
 
     setSessions((prev) =>
@@ -354,15 +376,27 @@ export const OrganizerDashboard: React.FC = () => {
     );
     setSelectedSessionForManage(updatedSession);
 
-    // Notificación clara y limpia (sin códigos de historia)
+    const promotionMessage = promotion.entry
+      ? ` El turno #${promotion.entry.position} fue promovido desde la lista FIFO y recibió una nueva credencial QR (${promotion.enrollment?.qrCredentialToken}).`
+      : ' No había participantes en lista de espera, por lo que el cupo quedó disponible.';
+    setBannerIsError(false);
     setSuccessBanner(
-      `Inscripción de ${attendee.name} cancelada: Se invalidó el código QR (${attendee.qrCodeToken}) y se liberó 1 plaza en "${targetSession.name}". Aforo actual: ${newReserved}/${targetSession.capacity}.`
+      `Inscripción de ${attendee.name} cancelada y QR invalidado.${promotionMessage} Aforo actual: ${newReserved}/${targetSession.capacity}.`
     );
     setTimeout(() => setSuccessBanner(null), 8000);
   };
 
   // Restore attendee registration (for demonstration purposes)
   const handleRestoreRegistration = (attendee: EnrolledAttendee, targetSession: SessionItem) => {
+    if (attendee.status !== 'cancelado') return;
+    if (targetSession.reserved >= targetSession.capacity) {
+      setBannerIsError(true);
+      setSuccessBanner(
+        `No se puede restaurar la inscripción de ${attendee.name}: la sesión ya está llena.`
+      );
+      return;
+    }
+
     const updatedAttendees = attendees.map((a) => {
       if (a.id === attendee.id) {
         return {
@@ -374,6 +408,7 @@ export const OrganizerDashboard: React.FC = () => {
       return a;
     });
     setAttendees(updatedAttendees);
+    setBannerIsError(false);
 
     // Remover de lista de revocados
     try {
@@ -417,6 +452,12 @@ export const OrganizerDashboard: React.FC = () => {
       localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(DEFAULT_SESSIONS));
       localStorage.setItem(STORAGE_KEY_ATTENDEES, JSON.stringify(DEFAULT_ATTENDEES));
       localStorage.removeItem(STORAGE_KEY_REVOKED);
+      localStorage.removeItem(CREDENTIALS_KEY);
+      localStorage.removeItem(STORAGE_KEY_WAITLIST);
+      localStorage.removeItem(STORAGE_KEY_ENROLLMENTS);
+      window.dispatchEvent(new Event(WAITLIST_UPDATED_EVENT));
+      window.dispatchEvent(new Event(ENROLLMENTS_UPDATED_EVENT));
+      setBannerIsError(false);
       setSuccessBanner('Datos restaurados correctamente en almacenamiento local.');
       setTimeout(() => setSuccessBanner(null), 4000);
     }
@@ -426,9 +467,7 @@ export const OrganizerDashboard: React.FC = () => {
   const attendeesForCurrentSession = selectedSessionForManage
     ? attendees.filter(
         (a) =>
-          a.sessionId === selectedSessionForManage.id ||
-          a.sessionName.toLowerCase().includes(selectedSessionForManage.name.toLowerCase()) ||
-          selectedSessionForManage.name.toLowerCase().includes(a.sessionName.toLowerCase())
+          a.sessionId === selectedSessionForManage.id
       )
     : [];
 
@@ -548,14 +587,21 @@ export const OrganizerDashboard: React.FC = () => {
         <div className="p-5 space-y-5 max-w-7xl mx-auto w-full">
           {/* Success Banner if session created or cancelled */}
           {successBanner && (
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs flex items-center justify-between shadow-xs animate-in fade-in duration-200">
+            <div
+              role={bannerIsError ? 'alert' : 'status'}
+              className={`p-3 rounded-2xl text-xs flex items-center justify-between shadow-xs animate-in fade-in duration-200 ${
+                bannerIsError
+                  ? 'bg-rose-50 border border-rose-200 text-rose-800'
+                  : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+              }`}
+            >
               <div className="flex items-center gap-2 font-medium">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>{successBanner}</span>
               </div>
               <button
                 onClick={() => setSuccessBanner(null)}
-                className="text-emerald-600 hover:text-emerald-900 font-bold px-2 cursor-pointer"
+                className="font-bold px-2 cursor-pointer opacity-70 hover:opacity-100"
               >
                 ×
               </button>
@@ -657,6 +703,56 @@ export const OrganizerDashboard: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {activeNav === 'espera' && (
+            <section className="bg-white rounded-2xl border border-slate-100 shadow-xs p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">Cola de espera FIFO</h3>
+                <span className="text-xs text-slate-500">
+                  {waitlist.length} turnos
+                </span>
+              </div>
+              {waitlist.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">
+                  No hay participantes en lista de espera.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {[...waitlist].sort((a, b) => a.seq - b.seq).map((entry) => {
+                    const session = sessions.find((item) => item.id === entry.sessionId);
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-3"
+                      >
+                        <div>
+                          <p className="text-xs font-semibold text-slate-900">
+                            Turno #{entry.position}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {entry.sessionName} · {entry.date} · {entry.startTime}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700">
+                            FIFO · #{entry.position}
+                          </span>
+                          {session && (
+                            <button
+                              onClick={() => handleOpenManage(session)}
+                              className="text-[11px] font-medium text-indigo-600 hover:text-indigo-800"
+                            >
+                              Ver inscripción
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Section: Main Split (Gestión de Sesiones + Últimos Accesos QR) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -893,10 +989,10 @@ export const OrganizerDashboard: React.FC = () => {
 
                           <p className="text-[11px] text-slate-500">{attendee.email}</p>
 
-                          <div className="flex items-center gap-3 pt-0.5 text-[10px] font-mono">
+                          <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[10px] font-mono">
                             <span className={`px-2 py-0.5 rounded ${
-                              isCancelled 
-                                ? 'bg-rose-50 text-rose-600 line-through' 
+                              isCancelled
+                                ? 'bg-rose-50 text-rose-600 line-through'
                                 : 'bg-slate-100 text-slate-600'
                             }`}>
                               QR Token: {attendee.qrCodeToken}
@@ -911,7 +1007,7 @@ export const OrganizerDashboard: React.FC = () => {
                           </div>
                         </div>
 
-                        {/* Action Buttons: Cancelar Inscripción / Restaurar */}
+                        {/* Action Buttons: cancel or restore */}
                         <div className="shrink-0 flex items-center gap-2">
                           {isCancelled ? (
                             <button
@@ -926,7 +1022,7 @@ export const OrganizerDashboard: React.FC = () => {
                             <button
                               onClick={() => handleCancelRegistration(attendee, selectedSessionForManage)}
                               className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                              title="Cancela la inscripción, invalida el código QR y libera 1 plaza"
+                              title="Cancela la inscripción, invalida el código QR y promueve la primera persona de la cola"
                             >
                               <Ban className="w-3.5 h-3.5" />
                               <span>Cancelar Inscripción</span>
@@ -943,7 +1039,7 @@ export const OrganizerDashboard: React.FC = () => {
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] text-slate-700 flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                 <p className="text-slate-600">
-                  Al pulsar «Cancelar Inscripción», la reserva cambia a estado <strong>cancelado</strong>, el código QR queda <strong>invalidado para acceso</strong> y se <strong>libera de inmediato la plaza disponible</strong> en la sesión.
+                  Al cancelar una inscripción confirmada, su QR se invalida y se promueve a la primera persona de la cola FIFO, emitiéndole una nueva credencial QR. Si no hay personas esperando, el cupo queda disponible.
                 </p>
               </div>
             </div>

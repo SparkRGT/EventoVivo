@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import type { Session } from '../../types';
 import { freeSlots, useAgendaSessions } from '../../data/agendaStorage';
 import { enrollInSession, useEnrollments } from '../../data/enrollmentStorage';
@@ -201,6 +202,14 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
                     {enrollment.location}
                   </span>
                 </div>
+                {enrollment.promotedFromWaitlist && enrollment.qrCredentialToken && (
+                  <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-white p-2">
+                    <QRCodeSVG value={enrollment.qrCredentialToken} size={72} />
+                    <p className="max-w-40 break-all text-[11px] text-emerald-700">
+                      Credencial QR emitida: {enrollment.qrCredentialToken}
+                    </p>
+                  </div>
+                )}
               </div>
             ))}
           </div>

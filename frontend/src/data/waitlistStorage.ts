@@ -1,21 +1,25 @@
 import { useEffect, useState } from 'react';
-import type { WaitlistEntry } from '../types';
+import type { Enrollment, WaitlistEntry } from '../types';
 import {
   STORAGE_KEY_SESSIONS,
   SESSIONS_UPDATED_EVENT,
+  publishSessionsUpdated,
   readSessionsFromStorage,
 } from './agendaStorage';
 import {
+  ENROLLMENTS_UPDATED_EVENT,
+  STORAGE_KEY_ENROLLMENTS,
   STORAGE_KEY_ENROLLMENT_LOCK,
   readEnrollmentsFromStorage,
 } from './enrollmentStorage';
+import { issueCredential, type KeyValueStorage } from './credential';
 import { hasFreeSeat } from '../utils/enrollmentValidation';
 import {
   acquireStorageLock,
   createLockOwner,
   releaseStorageLock,
 } from '../utils/storageLock';
-import { joinWaitlist as enqueueTurn, type WaitEntry } from '../utils/waitlist';
+import { joinWaitlist as enqueueTurn, promoteNext, type WaitEntry } from '../utils/waitlist';
 
 export const STORAGE_KEY_WAITLIST = 'eventovivo_participant_waitlist';
 export const WAITLIST_UPDATED_EVENT = 'eventovivo:waitlist-updated';
@@ -100,7 +104,6 @@ export function joinWaitlist(sessionId: string): WaitlistResult {
   }
 
   try {
-    // Relectura fresca dentro de la sección crítica: nunca se confía en estado previo.
     const sessions = readSessionsFromStorage();
     const entries = readWaitlistFromStorage();
     const enrollments = readEnrollmentsFromStorage();
@@ -131,7 +134,7 @@ export function joinWaitlist(sessionId: string): WaitlistResult {
     }
 
     const queue: WaitEntry[] = sessionWaitlist(entries, session.id).map((entry) => ({
-      attendeeId: entry.sessionId,
+      attendeeId: entry.id,
       position: entry.position,
     }));
 
@@ -165,6 +168,123 @@ export function joinWaitlist(sessionId: string): WaitlistResult {
       code: 'OK',
       message: `Quedaste en la lista de espera de «${session.name}» con el turno #${entry.position}. Se te avisará cuando se libere una plaza.`,
       entry,
+    };
+  } finally {
+    releaseStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner);
+  }
+}
+
+export function createPromotedEnrollment(
+  entry: WaitlistEntry,
+  storage: KeyValueStorage,
+  now: Date = new Date()
+): Enrollment {
+  const credential = issueCredential(
+    {
+      id: entry.id,
+      sessionId: entry.sessionId,
+      attendeeId: entry.id,
+      status: 'confirmada',
+    },
+    storage,
+    { now }
+  );
+
+  return {
+    id: entry.id,
+    sessionId: entry.sessionId,
+    sessionName: entry.sessionName,
+    date: entry.date,
+    startTime: entry.startTime,
+    endTime: entry.endTime,
+    location: entry.location,
+    enrolledAt: now.toISOString(),
+    qrCredentialToken: credential.token,
+    promotedFromWaitlist: true,
+  };
+}
+
+export interface WaitlistPromotionResult {
+  success: boolean;
+  code: 'OK' | 'EMPTY' | 'BUSY';
+  message: string;
+  entry?: WaitlistEntry;
+  enrollment?: Enrollment;
+}
+
+/** Promueve y retira el turno más antiguo, emitiendo su credencial QR. */
+export function promoteNextWaitlist(sessionId: string): WaitlistPromotionResult {
+  const lockOwner = createLockOwner('waitlist-promotion');
+  if (!acquireStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner)) {
+    return {
+      success: false,
+      code: 'BUSY',
+      message: 'Hay otra operación sobre las inscripciones. Intenta nuevamente.',
+    };
+  }
+
+  try {
+    const sessions = readSessionsFromStorage();
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session) {
+      throw new Error('La sesión ya no existe o fue retirada de la agenda.');
+    }
+
+    const entries = readWaitlistFromStorage();
+    const queue = sessionWaitlist(entries, sessionId);
+    if (queue.length === 0) {
+      return {
+        success: true,
+        code: 'EMPTY',
+        message: 'No hay participantes en lista de espera.',
+      };
+    }
+
+    const { promoted, queue: remaining } = promoteNext(
+      queue.map((entry) => ({ attendeeId: entry.id, position: entry.position }))
+    );
+    if (!promoted) {
+      return {
+        success: true,
+        code: 'EMPTY',
+        message: 'No hay participantes en lista de espera.',
+      };
+    }
+
+    const entry = queue.find((item) => item.id === promoted.attendeeId);
+    if (!entry) {
+      throw new Error('No se pudo resolver el primer turno de la lista de espera.');
+    }
+
+    const enrollments = readEnrollmentsFromStorage();
+    const existing = enrollments.find((item) => item.id === entry.id);
+    const enrollment = createPromotedEnrollment(entry, localStorage);
+    const updatedEnrollments = existing
+      ? enrollments.map((item) => (item.id === entry.id ? enrollment : item))
+      : [...enrollments, enrollment];
+    const positions = new Map(remaining.map((item) => [item.attendeeId, item.position]));
+    const updatedWaitlist = entries
+      .filter((item) => item.id !== entry.id)
+      .map((item) =>
+        item.sessionId === sessionId
+          ? { ...item, position: positions.get(item.id) ?? item.position }
+          : item
+      );
+
+    localStorage.setItem(
+      STORAGE_KEY_ENROLLMENTS,
+      JSON.stringify(updatedEnrollments)
+    );
+    window.dispatchEvent(new Event(ENROLLMENTS_UPDATED_EVENT));
+    writeWaitlist(updatedWaitlist);
+    publishSessionsUpdated();
+
+    return {
+      success: true,
+      code: 'OK',
+      message: `Se promovió el turno #${entry.position} de «${session.name}» y se emitió su credencial QR.`,
+      entry,
+      enrollment,
     };
   } finally {
     releaseStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner);
