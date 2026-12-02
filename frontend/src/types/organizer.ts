@@ -20,11 +20,8 @@ export interface EnrolledAttendee {
   sessionId: string;
   sessionName: string;
   qrCodeToken: string;
-  status: 'confirmado' | 'en_espera' | 'cancelado';
-  attendeeId?: string;
-  queuedAt?: string;
+  status: 'confirmado' | 'cancelado';
   cancelledAt?: string;
-  promotedAt?: string;
 }
 
 export interface QRScanAccess {

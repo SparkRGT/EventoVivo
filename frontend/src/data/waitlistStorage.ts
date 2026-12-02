@@ -1,59 +1,81 @@
 import { useEffect, useState } from 'react';
-import type { AttendeeProfile } from '../types';
-import type { EnrolledAttendee, SessionItem } from '../types/organizer';
+import type { Enrollment, WaitlistEntry } from '../types';
 import {
-  issueCredential,
-  revokeCredential,
-  type KeyValueStorage,
-} from './credential';
+  STORAGE_KEY_SESSIONS,
+  SESSIONS_UPDATED_EVENT,
+  publishSessionsUpdated,
+  readSessionsFromStorage,
+} from './agendaStorage';
+import {
+  ENROLLMENTS_UPDATED_EVENT,
+  STORAGE_KEY_ENROLLMENTS,
+  STORAGE_KEY_ENROLLMENT_LOCK,
+  readEnrollmentsFromStorage,
+} from './enrollmentStorage';
+import { issueCredential, type KeyValueStorage } from './credential';
+import { hasFreeSeat } from '../utils/enrollmentValidation';
+import {
+  acquireStorageLock,
+  createLockOwner,
+  releaseStorageLock,
+} from '../utils/storageLock';
+import { joinWaitlist as enqueueTurn, promoteNext, type WaitEntry } from '../utils/waitlist';
 
-export const STORAGE_KEY_ATTENDEES = 'eventovivo_enrolled_attendees';
+export const STORAGE_KEY_WAITLIST = 'eventovivo_participant_waitlist';
 export const WAITLIST_UPDATED_EVENT = 'eventovivo:waitlist-updated';
+
+export type WaitlistResultCode =
+  | 'OK'
+  | 'NOT_FULL'
+  | 'ALREADY_ENROLLED'
+  | 'ALREADY_WAITING'
+  | 'SESSION_NOT_FOUND'
+  | 'BUSY';
 
 export interface WaitlistResult {
   success: boolean;
+  code: WaitlistResultCode;
   message: string;
-  entry?: EnrolledAttendee;
-  position?: number;
+  entry?: WaitlistEntry;
 }
 
-function isEnrolledAttendee(value: unknown): value is EnrolledAttendee {
+function isWaitlistEntry(value: unknown): value is WaitlistEntry {
   if (typeof value !== 'object' || value === null) return false;
-  const attendee = value as Partial<EnrolledAttendee>;
+  const item = value as Partial<WaitlistEntry>;
   return (
-    typeof attendee.id === 'string' &&
-    typeof attendee.name === 'string' &&
-    typeof attendee.email === 'string' &&
-    typeof attendee.sessionId === 'string' &&
-    typeof attendee.sessionName === 'string' &&
-    typeof attendee.qrCodeToken === 'string' &&
-    (attendee.status === 'confirmado' ||
-      attendee.status === 'en_espera' ||
-      attendee.status === 'cancelado')
+    typeof item.id === 'string' &&
+    typeof item.seq === 'number' &&
+    typeof item.sessionId === 'string' &&
+    typeof item.sessionName === 'string' &&
+    typeof item.date === 'string' &&
+    typeof item.startTime === 'string' &&
+    typeof item.endTime === 'string' &&
+    typeof item.location === 'string'
   );
 }
 
-export function readAttendeesFromStorage(
-  storage: KeyValueStorage = localStorage
-): EnrolledAttendee[] {
+export function readWaitlistFromStorage(): WaitlistEntry[] {
   try {
-    const raw = storage.getItem(STORAGE_KEY_ATTENDEES);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter(isEnrolledAttendee) : [];
+    const saved = localStorage.getItem(STORAGE_KEY_WAITLIST);
+    if (!saved) return [];
+    const parsed: unknown = JSON.parse(saved);
+    if (Array.isArray(parsed)) return parsed.filter(isWaitlistEntry);
   } catch {
     return [];
   }
+  return [];
 }
 
-export function writeAttendeesToStorage(
-  attendees: EnrolledAttendee[],
-  storage: KeyValueStorage = localStorage
-): void {
-  storage.setItem(STORAGE_KEY_ATTENDEES, JSON.stringify(attendees));
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event(WAITLIST_UPDATED_EVENT));
-  }
+function writeWaitlist(entries: WaitlistEntry[]): void {
+  localStorage.setItem(STORAGE_KEY_WAITLIST, JSON.stringify(entries));
+  window.dispatchEvent(new Event(WAITLIST_UPDATED_EVENT));
+}
+
+/** Cola FIFO de una sesión: ordenada por turno (seq) ascendente. */
+function sessionWaitlist(entries: WaitlistEntry[], sessionId: string): WaitlistEntry[] {
+  return entries
+    .filter((entry) => entry.sessionId === sessionId)
+    .sort((a, b) => a.seq - b.seq);
 }
 
 function createId(): string {
@@ -63,183 +85,233 @@ function createId(): string {
   return `wait-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function joinWaitlist(
-  session: Pick<SessionItem, 'id' | 'name' | 'capacity' | 'reserved'>,
-  attendee: Pick<AttendeeProfile, 'id' | 'fullName' | 'email'>,
-  storage: KeyValueStorage = localStorage,
-  now: Date = new Date()
-): WaitlistResult {
-  if (session.reserved < session.capacity) {
+/**
+ * US-06: toma un turno FIFO en una sesión con aforo lleno.
+ * La lectura → validación → escritura ocurre dentro de la misma sección crítica
+ * que la inscripción (US-02), de modo que el orden de llegada es el orden de
+ * los turnos y un participante no puede registrar dos turnos en la misma sesión.
+ */
+export function joinWaitlist(sessionId: string): WaitlistResult {
+  const lockOwner = createLockOwner('waitlist');
+
+  if (!acquireStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner)) {
     return {
       success: false,
-      message: 'La sesión todavía tiene cupos disponibles. Actualiza la agenda e intenta reservar.',
+      code: 'BUSY',
+      message:
+        'Hay otra solicitud en proceso. Intenta nuevamente en unos segundos para no duplicar tu turno.',
     };
   }
 
-  const attendees = readAttendeesFromStorage(storage);
-  const existing = attendees.find(
-    (entry) =>
-      entry.sessionId === session.id &&
-      entry.attendeeId === attendee.id &&
-      entry.status !== 'cancelado'
-  );
-  if (existing) {
-    if (existing.status === 'en_espera') {
-      const position = waitlistPosition(existing, attendees);
+  try {
+    const sessions = readSessionsFromStorage();
+    const entries = readWaitlistFromStorage();
+    const enrollments = readEnrollmentsFromStorage();
+
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session) {
       return {
         success: false,
-        message: `Ya estás en la lista de espera, en la posición #${position}.`,
-        entry: existing,
-        position,
+        code: 'SESSION_NOT_FOUND',
+        message: 'La sesión ya no existe o fue retirada de la agenda.',
       };
     }
-    return {
-      success: false,
-      message: 'Ya tienes una inscripción confirmada en esta sesión.',
-      entry: existing,
-    };
-  }
 
-  const position =
-    attendees.filter(
-      (entry) => entry.sessionId === session.id && entry.status === 'en_espera'
-    ).length + 1;
-  const entry: EnrolledAttendee = {
-    id: createId(),
-    attendeeId: attendee.id,
-    name: attendee.fullName,
-    email: attendee.email,
-    sessionId: session.id,
-    sessionName: session.name,
-    qrCodeToken: '',
-    status: 'en_espera',
-    queuedAt: now.toISOString(),
-  };
-  writeAttendeesToStorage([...attendees, entry], storage);
+    if (enrollments.some((enrollment) => enrollment.sessionId === session.id)) {
+      return {
+        success: false,
+        code: 'ALREADY_ENROLLED',
+        message: `Ya tienes una plaza confirmada en «${session.name}»; no necesitas lista de espera.`,
+      };
+    }
+
+    if (hasFreeSeat(session)) {
+      return {
+        success: false,
+        code: 'NOT_FULL',
+        message: `«${session.name}» todavía tiene ${session.capacity - session.reserved} plaza(s) libre(s). Reserva tu cupo directamente.`,
+      };
+    }
+
+    const queue: WaitEntry[] = sessionWaitlist(entries, session.id).map((entry) => ({
+      attendeeId: entry.id,
+      position: entry.position,
+    }));
+
+    const turn = enqueueTurn(queue, session.id);
+    if (!turn.ok || turn.position === undefined) {
+      return {
+        success: false,
+        code: 'ALREADY_WAITING',
+        message: `Ya estás en la lista de espera de «${session.name}».`,
+      };
+    }
+
+    const seq = entries.reduce((max, entry) => Math.max(max, entry.seq), 0) + 1;
+    const entry: WaitlistEntry = {
+      id: createId(),
+      seq,
+      position: turn.position,
+      sessionId: session.id,
+      sessionName: session.name,
+      date: session.date,
+      startTime: session.startTime,
+      endTime: session.endTime,
+      location: session.location,
+      joinedAt: new Date().toISOString(),
+    };
+
+    writeWaitlist([...entries, entry]);
+
+    return {
+      success: true,
+      code: 'OK',
+      message: `Quedaste en la lista de espera de «${session.name}» con el turno #${entry.position}. Se te avisará cuando se libere una plaza.`,
+      entry,
+    };
+  } finally {
+    releaseStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner);
+  }
+}
+
+export function createPromotedEnrollment(
+  entry: WaitlistEntry,
+  storage: KeyValueStorage,
+  now: Date = new Date()
+): Enrollment {
+  const credential = issueCredential(
+    {
+      id: entry.id,
+      sessionId: entry.sessionId,
+      attendeeId: entry.id,
+      status: 'confirmada',
+    },
+    storage,
+    { now }
+  );
 
   return {
-    success: true,
-    message: `Te uniste a la lista de espera de «${session.name}» en la posición #${position}.`,
-    entry,
-    position,
+    id: entry.id,
+    sessionId: entry.sessionId,
+    sessionName: entry.sessionName,
+    date: entry.date,
+    startTime: entry.startTime,
+    endTime: entry.endTime,
+    location: entry.location,
+    enrolledAt: now.toISOString(),
+    qrCredentialToken: credential.token,
+    promotedFromWaitlist: true,
   };
 }
 
-export function leaveWaitlist(
-  entryId: string,
-  storage: KeyValueStorage = localStorage,
-  now: Date = new Date()
-): boolean {
-  const attendees = readAttendeesFromStorage(storage);
-  const index = attendees.findIndex(
-    (entry) => entry.id === entryId && entry.status === 'en_espera'
-  );
-  if (index === -1) return false;
-
-  attendees[index] = {
-    ...attendees[index],
-    status: 'cancelado',
-    cancelledAt: now.toISOString(),
-  };
-  writeAttendeesToStorage(attendees, storage);
-  return true;
+export interface WaitlistPromotionResult {
+  success: boolean;
+  code: 'OK' | 'EMPTY' | 'BUSY';
+  message: string;
+  entry?: WaitlistEntry;
+  enrollment?: Enrollment;
 }
 
-export function waitlistPosition(
-  entry: EnrolledAttendee,
-  attendees: EnrolledAttendee[]
-): number {
-  const queue = attendees.filter(
-    (candidate) =>
-      candidate.sessionId === entry.sessionId && candidate.status === 'en_espera'
-  );
-  const index = queue.findIndex((candidate) => candidate.id === entry.id);
-  return index === -1 ? 0 : index + 1;
-}
-
-export interface CancellationPromotionResult {
-  attendees: EnrolledAttendee[];
-  cancelled: EnrolledAttendee;
-  promoted: EnrolledAttendee | null;
-}
-
-export function cancelAttendeeAndPromoteWaitlist(
-  attendees: EnrolledAttendee[],
-  attendeeId: string,
-  sessionId: string,
-  storage: KeyValueStorage = localStorage,
-  now: Date = new Date()
-): CancellationPromotionResult {
-  const cancelledIndex = attendees.findIndex(
-    (entry) =>
-      entry.id === attendeeId &&
-      entry.sessionId === sessionId &&
-      entry.status === 'confirmado'
-  );
-  if (cancelledIndex === -1) {
-    throw new Error('No se encontró una inscripción confirmada para cancelar.');
-  }
-
-  const promotedIndex = attendees.findIndex(
-    (entry) => entry.sessionId === sessionId && entry.status === 'en_espera'
-  );
-  const cancelled = {
-    ...attendees[cancelledIndex],
-    status: 'cancelado' as const,
-    cancelledAt: now.toISOString(),
-  };
-  let promoted: EnrolledAttendee | null = null;
-
-  if (promotedIndex !== -1) {
-    const waiting = attendees[promotedIndex];
-    const credential = issueCredential(
-      {
-        id: waiting.id,
-        sessionId: waiting.sessionId,
-        attendeeId: waiting.attendeeId ?? waiting.id,
-        status: 'confirmada',
-      },
-      storage,
-      { now }
-    );
-    promoted = {
-      ...waiting,
-      status: 'confirmado',
-      qrCodeToken: credential.token,
-      promotedAt: now.toISOString(),
+/** Promueve y retira el turno más antiguo, emitiendo su credencial QR. */
+export function promoteNextWaitlist(sessionId: string): WaitlistPromotionResult {
+  const lockOwner = createLockOwner('waitlist-promotion');
+  if (!acquireStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner)) {
+    return {
+      success: false,
+      code: 'BUSY',
+      message: 'Hay otra operación sobre las inscripciones. Intenta nuevamente.',
     };
   }
 
-  revokeCredential(cancelled.id, storage, now);
+  try {
+    const sessions = readSessionsFromStorage();
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session) {
+      throw new Error('La sesión ya no existe o fue retirada de la agenda.');
+    }
 
-  const updatedAttendees = attendees.map((entry, index) => {
-    if (index === cancelledIndex) return cancelled;
-    if (index === promotedIndex && promoted) return promoted;
-    return entry;
-  });
-  writeAttendeesToStorage(updatedAttendees, storage);
+    const entries = readWaitlistFromStorage();
+    const queue = sessionWaitlist(entries, sessionId);
+    if (queue.length === 0) {
+      return {
+        success: true,
+        code: 'EMPTY',
+        message: 'No hay participantes en lista de espera.',
+      };
+    }
 
-  return { attendees: updatedAttendees, cancelled, promoted };
+    const { promoted, queue: remaining } = promoteNext(
+      queue.map((entry) => ({ attendeeId: entry.id, position: entry.position }))
+    );
+    if (!promoted) {
+      return {
+        success: true,
+        code: 'EMPTY',
+        message: 'No hay participantes en lista de espera.',
+      };
+    }
+
+    const entry = queue.find((item) => item.id === promoted.attendeeId);
+    if (!entry) {
+      throw new Error('No se pudo resolver el primer turno de la lista de espera.');
+    }
+
+    const enrollments = readEnrollmentsFromStorage();
+    const existing = enrollments.find((item) => item.id === entry.id);
+    const enrollment = createPromotedEnrollment(entry, localStorage);
+    const updatedEnrollments = existing
+      ? enrollments.map((item) => (item.id === entry.id ? enrollment : item))
+      : [...enrollments, enrollment];
+    const positions = new Map(remaining.map((item) => [item.attendeeId, item.position]));
+    const updatedWaitlist = entries
+      .filter((item) => item.id !== entry.id)
+      .map((item) =>
+        item.sessionId === sessionId
+          ? { ...item, position: positions.get(item.id) ?? item.position }
+          : item
+      );
+
+    localStorage.setItem(
+      STORAGE_KEY_ENROLLMENTS,
+      JSON.stringify(updatedEnrollments)
+    );
+    window.dispatchEvent(new Event(ENROLLMENTS_UPDATED_EVENT));
+    writeWaitlist(updatedWaitlist);
+    publishSessionsUpdated();
+
+    return {
+      success: true,
+      code: 'OK',
+      message: `Se promovió el turno #${entry.position} de «${session.name}» y se emitió su credencial QR.`,
+      entry,
+      enrollment,
+    };
+  } finally {
+    releaseStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner);
+  }
 }
 
-export function useWaitlistAttendees(): EnrolledAttendee[] {
-  const [attendees, setAttendees] = useState<EnrolledAttendee[]>(() =>
-    readAttendeesFromStorage()
-  );
+export function useWaitlist(): WaitlistEntry[] {
+  const [entries, setEntries] = useState<WaitlistEntry[]>(() => readWaitlistFromStorage());
 
   useEffect(() => {
-    const sync = () => setAttendees(readAttendeesFromStorage());
+    const sync = () => setEntries(readWaitlistFromStorage());
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === STORAGE_KEY_ATTENDEES) sync();
+      if (event.key === STORAGE_KEY_WAITLIST || event.key === STORAGE_KEY_SESSIONS) {
+        sync();
+      }
     };
 
-    window.addEventListener(WAITLIST_UPDATED_EVENT, sync);
     window.addEventListener('storage', handleStorage);
+    window.addEventListener(WAITLIST_UPDATED_EVENT, sync);
+    window.addEventListener(SESSIONS_UPDATED_EVENT, sync);
+
     return () => {
-      window.removeEventListener(WAITLIST_UPDATED_EVENT, sync);
       window.removeEventListener('storage', handleStorage);
+      window.removeEventListener(WAITLIST_UPDATED_EVENT, sync);
+      window.removeEventListener(SESSIONS_UPDATED_EVENT, sync);
     };
   }, []);
 
-  return attendees;
+  return entries;
 }

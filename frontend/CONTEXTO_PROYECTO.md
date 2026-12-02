@@ -88,6 +88,9 @@ EventoVivo/
 │   │   │       ├── SessionCatalog.tsx
 │   │   │       ├── ReservationsView.tsx
 │   │   │       └── QRCredentialView.tsx
+│   │   ├── data/                 # Persistencia: sesiones, inscripciones, credenciales y check-in
+│   │   │   ├── credential.ts     # US-04: emisión/revocación de tokens QR
+│   │   │   └── checkIn.ts        # US-05: validación idempotente de ingreso
 │   │   ├── types/                # Modelos de Dominio tipados estrictamente
 │   │   └── utils/validation.ts   # Reglas de negocio US-00 (cupo > 0, franjas, choques)
 │   └── package.json
@@ -109,7 +112,15 @@ EventoVivo/
 
 ### Historia de Usuario US-07 (Promoción FIFO de lista de espera)
 1. **Ingreso y orden de la cola:** En una sesión llena, el participante puede unirse a la lista de espera; las inscripciones activas se conservan en `localStorage` en orden de llegada y se evita duplicar a una persona en la misma sesión.
-2. **Promoción al cancelar:** Al cancelar una inscripción confirmada, se invalida su credencial y se promueve únicamente a la primera persona en espera de esa sesión. Si no hay personas esperando, el cupo queda libre.
-3. **Nueva credencial QR:** La promoción cambia el estado a confirmado y emite un token criptográfico individual con `issueCredential`; el participante ve el código QR y el token en la agenda.
-4. **Panel del organizador:** La sección «Lista de Espera» muestra las posiciones FIFO y permite abrir la sesión; el control de inscripciones distingue confirmados, personas en espera y cancelados.
-5. **Verificación:** `npm test` ejecuta las pruebas de emisión y revocación de credenciales, orden FIFO, promoción única y rechazo de duplicados.
+2. **Promoción al cancelar:** Al cancelar una inscripción confirmada, se invalida su credencial y se promueve únicamente al primer turno de esa sesión. Si no hay turnos pendientes, el cupo queda libre.
+3. **Nueva credencial QR:** La promoción crea la inscripción y emite un token criptográfico individual con `issueCredential`; el participante ve el código QR y el token en la agenda.
+4. **Panel del organizador:** La sección «Lista de Espera» muestra los turnos FIFO y permite abrir la sesión; el control de inscripciones distingue confirmados y cancelados.
+5. **Verificación:** `npm test` ejecuta las pruebas de emisión de credenciales, promoción FIFO y persistencia de turnos.
+
+### Componente Implementado: Validación QR de Acceso Único (US-05)
+1. **Almacén de asistencias (`eventovivo_checkins`):** Cada ingreso válido se persiste como un registro `CheckIn` con `reservationId`, `sessionId`, `attendeeId`, `token` y `checkedInAt`.
+2. **Idempotencia por clave compuesta `(sessionId, attendeeId)`:** La validación lee → verifica → escribe de forma síncrona. El primer escaneo registra la asistencia; cualquier lectura posterior del mismo asistente en la misma sesión responde `already_checked_in` sin duplicar el registro (cubre reintentos rápidos < 400 ms).
+3. **Fuente de verdad criptográfica:** El token se resuelve con `findActiveCredential` sobre `eventovivo_credentials` (US-04). Tokens falsificados, desconocidos o revocados se rechazan con `invalid_token`.
+4. **Puente US-04 → US-05:** `seedCredentialsFromAttendees` sincroniza los tokens del registro de asistentes del organizador hacia `eventovivo_credentials`. Al cancelar una inscripción se revoca la credencial y al restaurarla se reactiva.
+5. **Integración de UI:** La pestaña *Acreditación* del panel monta `QRScannerView`, que valida tokens reales y mantiene la bitácora de accesos; los botones de prueba usan tokens reales en lugar de resultados simulados.
+6. **Pruebas TDD:** `src/data/checkIn.test.ts` cubre primer escaneo, duplicado, reintento rápido, token falsificado, credencial revocada, múltiples sesiones por asistente y la clave compuesta.

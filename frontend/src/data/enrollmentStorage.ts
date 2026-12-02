@@ -8,14 +8,17 @@ import {
   readSessionsFromStorage,
 } from './agendaStorage';
 import { findScheduleConflict, hasFreeSeat } from '../utils/enrollmentValidation';
+import {
+  acquireStorageLock,
+  createLockOwner,
+  releaseStorageLock,
+} from '../utils/storageLock';
 
 export const STORAGE_KEY_ENROLLMENTS = 'eventovivo_participant_enrollments';
 export const ENROLLMENTS_UPDATED_EVENT = 'eventovivo:enrollments-updated';
 
 /** Cerrojo cooperativo entre pestañas para la sección crítica de asignación de plaza. */
-const STORAGE_KEY_LOCK = 'eventovivo_enrollment_lock';
-const LOCK_TTL_MS = 2000;
-const LOCK_WAIT_MS = 1500;
+export const STORAGE_KEY_ENROLLMENT_LOCK = 'eventovivo_enrollment_lock';
 
 export type EnrollmentResultCode =
   | 'OK'
@@ -62,49 +65,6 @@ function writeEnrollments(enrollments: Enrollment[]): void {
   window.dispatchEvent(new Event(ENROLLMENTS_UPDATED_EVENT));
 }
 
-function sleepSync(ms: number): void {
-  const until = Date.now() + ms;
-  while (Date.now() < until) {
-    // espera activa mínima: la sección crítica dura microsegundos
-  }
-}
-
-function acquireLock(owner: string): boolean {
-  const deadline = Date.now() + LOCK_WAIT_MS;
-
-  while (Date.now() < deadline) {
-    let current: { owner: string; expiresAt: number } | null = null;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY_LOCK);
-      current = raw ? (JSON.parse(raw) as { owner: string; expiresAt: number }) : null;
-    } catch {
-      current = null;
-    }
-
-    if (!current || current.expiresAt <= Date.now()) {
-      const record = JSON.stringify({ owner, expiresAt: Date.now() + LOCK_TTL_MS });
-      localStorage.setItem(STORAGE_KEY_LOCK, record);
-      // Última escritura gana: solo quien ve su propio registro posee el cerrojo.
-      if (localStorage.getItem(STORAGE_KEY_LOCK) === record) return true;
-    }
-
-    sleepSync(10);
-  }
-
-  return false;
-}
-
-function releaseLock(owner: string): void {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY_LOCK);
-    if (!raw) return;
-    const current = JSON.parse(raw) as { owner: string };
-    if (current.owner === owner) localStorage.removeItem(STORAGE_KEY_LOCK);
-  } catch {
-    localStorage.removeItem(STORAGE_KEY_LOCK);
-  }
-}
-
 function createId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -118,9 +78,9 @@ function createId(): string {
  * crítica, de modo que la última plaza solo puede asignarse una vez.
  */
 export function enrollInSession(sessionId: string): EnrollmentResult {
-  const lockOwner = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const lockOwner = createLockOwner('enrollment');
 
-  if (!acquireLock(lockOwner)) {
+  if (!acquireStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner)) {
     return {
       success: false,
       code: 'BUSY',
@@ -202,7 +162,7 @@ export function enrollInSession(sessionId: string): EnrollmentResult {
       enrollment,
     };
   } finally {
-    releaseLock(lockOwner);
+    releaseStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner);
   }
 }
 

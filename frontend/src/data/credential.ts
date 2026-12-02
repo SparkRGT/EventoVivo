@@ -132,3 +132,79 @@ export function revokeCredential(
 export function findActiveCredential(token: string, storage: KeyValueStorage): Credential | null {
   return readAll(storage).find((c) => c.token === token && c.revokedAt === null) ?? null;
 }
+
+/** Datos mínimos de un asistente del panel para sincronizar su credencial US-04. */
+export interface AttendeeCredentialSeed {
+  id: string;
+  sessionId: string;
+  token: string;
+  status: 'confirmado' | 'cancelado';
+}
+
+/**
+ * Puente entre el registro de asistentes del organizador y `eventovivo_credentials`:
+ * crea una credencial para cada asistente confirmado usando su token existente,
+ * de modo que el escáner (US-05) pueda validarlo con `findActiveCredential`.
+ */
+export function seedCredentialsFromAttendees(
+  attendees: AttendeeCredentialSeed[],
+  storage: KeyValueStorage,
+  now: Date = new Date(),
+): Credential[] {
+  const all = readAll(storage);
+  const created: Credential[] = [];
+
+  for (const attendee of attendees) {
+    if (attendee.status !== 'confirmado' || !attendee.token) continue;
+    if (all.some((c) => c.reservationId === attendee.id)) continue;
+
+    const credential: Credential = {
+      reservationId: attendee.id,
+      sessionId: attendee.sessionId,
+      attendeeId: attendee.id,
+      token: attendee.token,
+      issuedAt: now.toISOString(),
+      revokedAt: null,
+    };
+    all.push(credential);
+    created.push(credential);
+  }
+
+  if (created.length > 0) writeAll(storage, all);
+  return created;
+}
+
+/** Revoca la credencial vigente de un asistente en una sesión concreta (US-03). */
+export function revokeCredentialByAttendee(
+  attendeeId: string,
+  sessionId: string,
+  storage: KeyValueStorage,
+  now: Date = new Date(),
+): Credential | null {
+  const all = readAll(storage);
+  const index = all.findIndex(
+    (c) => c.attendeeId === attendeeId && c.sessionId === sessionId && c.revokedAt === null,
+  );
+  if (index === -1) return null;
+  const revoked: Credential = { ...all[index], revokedAt: now.toISOString() };
+  all[index] = revoked;
+  writeAll(storage, all);
+  return revoked;
+}
+
+/** Reactiva la credencial vigente más reciente de una reserva (al restaurar inscripción). */
+export function reinstateCredential(
+  reservationId: string,
+  storage: KeyValueStorage,
+): Credential | null {
+  const all = readAll(storage);
+  for (let index = all.length - 1; index >= 0; index -= 1) {
+    if (all[index].reservationId === reservationId) {
+      const reinstated: Credential = { ...all[index], revokedAt: null };
+      all[index] = reinstated;
+      writeAll(storage, all);
+      return reinstated;
+    }
+  }
+  return null;
+}

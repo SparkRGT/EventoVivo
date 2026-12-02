@@ -5,21 +5,32 @@ import type {
   QRScanAccess,
   RealtimeMetrics,
 } from '../../types/organizer';
+import type { QRScanResult } from '../../types';
 import {
   DEFAULT_SESSIONS,
   publishSessionsUpdated,
   STORAGE_KEY_SESSIONS,
 } from '../../data/agendaStorage';
+import { readCheckIns, validateCheckIn } from '../../data/checkIn';
 import {
-  cancelAttendeeAndPromoteWaitlist,
-  leaveWaitlist,
-  readAttendeesFromStorage,
-  STORAGE_KEY_ATTENDEES,
+  CREDENTIALS_KEY,
+  reinstateCredential,
+  revokeCredentialByAttendee,
+  seedCredentialsFromAttendees,
+} from '../../data/credential';
+import {
+  promoteNextWaitlist,
+  readWaitlistFromStorage,
+  STORAGE_KEY_WAITLIST,
   WAITLIST_UPDATED_EVENT,
-  waitlistPosition,
+  useWaitlist,
 } from '../../data/waitlistStorage';
-import { CREDENTIALS_KEY } from '../../data/credential';
+import {
+  ENROLLMENTS_UPDATED_EVENT,
+  STORAGE_KEY_ENROLLMENTS,
+} from '../../data/enrollmentStorage';
 import { CreateSessionModal } from './CreateSessionModal';
+import { QRScannerView } from './QRScannerView';
 import { 
   Calendar, 
   UserCheck, 
@@ -42,6 +53,7 @@ import {
 } from 'lucide-react';
 
 const STORAGE_KEY_SCANS = 'eventovivo_recent_scans';
+const STORAGE_KEY_ATTENDEES = 'eventovivo_enrolled_attendees';
 const STORAGE_KEY_REVOKED = 'eventovivo_revoked_tokens';
 
 const DEFAULT_ATTENDEES: EnrolledAttendee[] = [
@@ -120,13 +132,18 @@ export const OrganizerDashboard: React.FC = () => {
 
   // Load registered attendees from localStorage
   const [attendees, setAttendees] = useState<EnrolledAttendee[]>(() => {
-    const saved = readAttendeesFromStorage();
-    const savedIds = new Set(saved.map((attendee) => attendee.id));
-    const missingDefaults = DEFAULT_ATTENDEES.filter(
-      (attendee) => !savedIds.has(attendee.id)
-    );
-    return [...missingDefaults, ...saved];
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_ATTENDEES);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch (err) {
+      console.warn('Error reading attendees from localStorage:', err);
+    }
+    return DEFAULT_ATTENDEES;
   });
+  const waitlist = useWaitlist();
 
   // Sync attendees to localStorage
   useEffect(() => {
@@ -136,23 +153,6 @@ export const OrganizerDashboard: React.FC = () => {
       console.error(err);
     }
   }, [attendees]);
-
-  useEffect(() => {
-    const syncAttendees = () => {
-      const saved = readAttendeesFromStorage();
-      if (saved.length > 0) setAttendees(saved);
-    };
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key === STORAGE_KEY_ATTENDEES) syncAttendees();
-    };
-
-    window.addEventListener(WAITLIST_UPDATED_EVENT, syncAttendees);
-    window.addEventListener('storage', handleStorage);
-    return () => {
-      window.removeEventListener(WAITLIST_UPDATED_EVENT, syncAttendees);
-      window.removeEventListener('storage', handleStorage);
-    };
-  }, []);
 
   // Load recent scans from localStorage
   const [recentScans] = useState<QRScanAccess[]>(() => {
@@ -169,6 +169,62 @@ export const OrganizerDashboard: React.FC = () => {
     }
     return DEFAULT_SCANS;
   });
+
+  // US-05: bitácora de validaciones QR (check-ins reales persistidos)
+  const [scanLog, setScanLog] = useState<QRScanResult[]>(() =>
+    readCheckIns(localStorage).map((checkIn) => ({
+      token: checkIn.token,
+      attendeeName:
+        attendees.find((a) => a.id === checkIn.attendeeId)?.name ?? checkIn.attendeeId,
+      sessionTitle:
+        sessions.find((s) => s.id === checkIn.sessionId)?.name ?? checkIn.sessionId,
+      status: 'valid' as const,
+      scannedAt: new Date(checkIn.checkedInAt).toLocaleTimeString(),
+      gatekeeper: 'Terminal Web QR',
+    }))
+  );
+  const [lastScan, setLastScan] = useState<QRScanResult | null>(null);
+
+  // Puente US-04 → US-05: credenciales para los asistentes confirmados del panel
+  useEffect(() => {
+    seedCredentialsFromAttendees(
+      attendees.map((attendee) => ({
+        id: attendee.id,
+        sessionId: attendee.sessionId,
+        token: attendee.qrCodeToken,
+        status: attendee.status,
+      })),
+      localStorage
+    );
+  }, [attendees]);
+
+  const demoToken = attendees.find(
+    (attendee) => attendee.status === 'confirmado' && attendee.qrCodeToken
+  )?.qrCodeToken;
+
+  const handleScan = (token: string) => {
+    const result = validateCheckIn(token, localStorage);
+    const credential = result.credential;
+    const attendee = credential
+      ? attendees.find((item) => item.id === credential.attendeeId)
+      : undefined;
+    const session = credential
+      ? sessions.find((item) => item.id === credential.sessionId)
+      : undefined;
+
+    const scan: QRScanResult = {
+      token,
+      attendeeName: attendee?.name ?? 'Desconocido / Token No Encontrado',
+      sessionTitle:
+        session?.name ?? (result.status === 'invalid_token' ? 'Acceso Denegado' : 'Sesión'),
+      status: result.status,
+      scannedAt: new Date().toLocaleTimeString(),
+      gatekeeper: 'Terminal Web QR',
+    };
+
+    setLastScan(scan);
+    setScanLog((prev) => [scan, ...prev]);
+  };
 
   // Sync sessions to localStorage whenever they change
   useEffect(() => {
@@ -189,14 +245,12 @@ export const OrganizerDashboard: React.FC = () => {
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [bannerIsError, setBannerIsError] = useState(false);
 
-  const waitlistedAttendees = attendees.filter((attendee) => attendee.status === 'en_espera');
-
   // All metrics initialized to 0
   const metrics: RealtimeMetrics = {
     totalOccupancyPercentage: 0,
     qrAttendanceCurrent: 0,
     qrAttendanceTotal: 0,
-    waitlistCount: waitlistedAttendees.length,
+    waitlistCount: waitlist.length,
     satisfactionScore: 0.0,
   };
 
@@ -225,22 +279,32 @@ export const OrganizerDashboard: React.FC = () => {
 
   // Cancel the registration and promote the first person in the session's FIFO queue.
   const handleCancelRegistration = (attendee: EnrolledAttendee, targetSession: SessionItem) => {
-    let result: ReturnType<typeof cancelAttendeeAndPromoteWaitlist>;
+    let promotion: ReturnType<typeof promoteNextWaitlist>;
     try {
-      const savedAttendees = readAttendeesFromStorage();
-      result = cancelAttendeeAndPromoteWaitlist(
-        savedAttendees.length > 0 ? savedAttendees : attendees,
-        attendee.id,
-        targetSession.id
-      );
+      promotion = promoteNextWaitlist(targetSession.id);
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Error desconocido';
       setBannerIsError(true);
-      setSuccessBanner(`No se pudo cancelar la inscripción: ${reason}`);
+      setSuccessBanner(`No se pudo promover la lista de espera: ${reason}`);
       return;
     }
 
-    const updatedAttendees = result.attendees;
+    if (!promotion.success) {
+      setBannerIsError(true);
+      setSuccessBanner(promotion.message);
+      return;
+    }
+    if (promotion.code === 'OK' && (!promotion.entry || !promotion.enrollment?.qrCredentialToken)) {
+      setBannerIsError(true);
+      setSuccessBanner('No se pudo completar la promoción con una credencial QR.');
+      return;
+    }
+
+    const updatedAttendees = attendees.map((item) =>
+      item.id === attendee.id
+        ? { ...item, status: 'cancelado' as const, cancelledAt: new Date().toISOString() }
+        : item
+    );
     setAttendees(updatedAttendees);
 
     // Keep legacy QR tokens revoked for the existing scanner flow.
@@ -255,16 +319,18 @@ export const OrganizerDashboard: React.FC = () => {
       console.error(e);
     }
 
-    const newReserved = result.promoted
+    const newReserved = promotion.entry
       ? targetSession.reserved
       : Math.max(0, targetSession.reserved - 1);
+    revokeCredentialByAttendee(attendee.id, attendee.sessionId, localStorage);
+
     const updatedSession: SessionItem = {
       ...targetSession,
       reserved: newReserved,
-      waitlistCount: updatedAttendees.filter(
-        (entry) => entry.sessionId === targetSession.id && entry.status === 'en_espera'
+      waitlistCount: readWaitlistFromStorage().filter(
+        (entry) => entry.sessionId === targetSession.id
       ).length,
-      status: newReserved < targetSession.capacity ? 'normal' : targetSession.status,
+      status: newReserved >= targetSession.capacity ? 'lleno' : 'normal',
     };
 
     setSessions((prev) =>
@@ -272,26 +338,14 @@ export const OrganizerDashboard: React.FC = () => {
     );
     setSelectedSessionForManage(updatedSession);
 
-    const promotionMessage = result.promoted
-      ? ` ${result.promoted.name} fue promovido desde la lista FIFO y recibió una nueva credencial QR (${result.promoted.qrCodeToken}).`
+    const promotionMessage = promotion.entry
+      ? ` El turno #${promotion.entry.position} fue promovido desde la lista FIFO y recibió una nueva credencial QR (${promotion.enrollment?.qrCredentialToken}).`
       : ' No había participantes en lista de espera, por lo que el cupo quedó disponible.';
     setBannerIsError(false);
     setSuccessBanner(
       `Inscripción de ${attendee.name} cancelada y QR invalidado.${promotionMessage} Aforo actual: ${newReserved}/${targetSession.capacity}.`
     );
     setTimeout(() => setSuccessBanner(null), 8000);
-  };
-
-  const handleLeaveWaitlist = (attendee: EnrolledAttendee) => {
-    if (!leaveWaitlist(attendee.id)) {
-      setBannerIsError(true);
-      setSuccessBanner('No se pudo retirar al participante de la lista de espera.');
-      return;
-    }
-    setAttendees(readAttendeesFromStorage());
-    setBannerIsError(false);
-    setSuccessBanner(`${attendee.name} salió de la lista de espera.`);
-    setTimeout(() => setSuccessBanner(null), 4000);
   };
 
   // Restore attendee registration (for demonstration purposes)
@@ -332,6 +386,9 @@ export const OrganizerDashboard: React.FC = () => {
       console.error(e);
     }
 
+    // Reactiva la credencial US-04 para que el QR vuelva a ser aceptado
+    reinstateCredential(attendee.id, localStorage);
+
     // Aumentar en 1 plaza ocupada
     const newReserved = Math.min(targetSession.capacity, targetSession.reserved + 1);
     const updatedSession: SessionItem = {
@@ -358,6 +415,10 @@ export const OrganizerDashboard: React.FC = () => {
       localStorage.setItem(STORAGE_KEY_ATTENDEES, JSON.stringify(DEFAULT_ATTENDEES));
       localStorage.removeItem(STORAGE_KEY_REVOKED);
       localStorage.removeItem(CREDENTIALS_KEY);
+      localStorage.removeItem(STORAGE_KEY_WAITLIST);
+      localStorage.removeItem(STORAGE_KEY_ENROLLMENTS);
+      window.dispatchEvent(new Event(WAITLIST_UPDATED_EVENT));
+      window.dispatchEvent(new Event(ENROLLMENTS_UPDATED_EVENT));
       setBannerIsError(false);
       setSuccessBanner('Datos restaurados correctamente en almacenamiento local.');
       setTimeout(() => setSuccessBanner(null), 4000);
@@ -404,11 +465,7 @@ export const OrganizerDashboard: React.FC = () => {
             </button>
 
             <button
-              onClick={() => {
-                setActiveNav('acreditacion');
-                // Al pulsar Acreditación abre directamente la gestión de inscripciones de la primera sesión
-                setSelectedSessionForManage(sessions[0]);
-              }}
+              onClick={() => setActiveNav('acreditacion')}
               className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all cursor-pointer ${
                 activeNav === 'acreditacion'
                   ? 'bg-[#152e53] text-white font-semibold shadow-inner'
@@ -513,6 +570,15 @@ export const OrganizerDashboard: React.FC = () => {
             </div>
           )}
 
+          {activeNav === 'acreditacion' ? (
+            <QRScannerView
+              recentScans={scanLog}
+              onScan={handleScan}
+              demoToken={demoToken}
+              lastFeedback={lastScan}
+            />
+          ) : (
+            <>
           {/* Section: Métricas de tiempo real (todas en 0) */}
           <div>
             <div className="flex items-center justify-between mb-3">
@@ -598,31 +664,33 @@ export const OrganizerDashboard: React.FC = () => {
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900">Cola de espera FIFO</h3>
                 <span className="text-xs text-slate-500">
-                  {waitlistedAttendees.length} participantes
+                  {waitlist.length} turnos
                 </span>
               </div>
-              {waitlistedAttendees.length === 0 ? (
+              {waitlist.length === 0 ? (
                 <p className="py-6 text-center text-xs text-slate-500">
                   No hay participantes en lista de espera.
                 </p>
               ) : (
                 <div className="divide-y divide-slate-100">
-                  {waitlistedAttendees.map((attendee) => {
-                    const session = sessions.find((item) => item.id === attendee.sessionId);
+                  {[...waitlist].sort((a, b) => a.seq - b.seq).map((entry) => {
+                    const session = sessions.find((item) => item.id === entry.sessionId);
                     return (
                       <div
-                        key={attendee.id}
+                        key={entry.id}
                         className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-3"
                       >
                         <div>
-                          <p className="text-xs font-semibold text-slate-900">{attendee.name}</p>
+                          <p className="text-xs font-semibold text-slate-900">
+                            Turno #{entry.position}
+                          </p>
                           <p className="text-[11px] text-slate-500">
-                            {attendee.sessionName} · {attendee.email}
+                            {entry.sessionName} · {entry.date} · {entry.startTime}
                           </p>
                         </div>
                         <div className="flex items-center gap-3">
                           <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700">
-                            Posición #{waitlistPosition(attendee, attendees)}
+                            FIFO · #{entry.position}
                           </span>
                           {session && (
                             <button
@@ -778,6 +846,8 @@ export const OrganizerDashboard: React.FC = () => {
               </div>
             </div>
           </div>
+            </>
+          )}
         </div>
       </main>
 
@@ -850,7 +920,6 @@ export const OrganizerDashboard: React.FC = () => {
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden bg-white">
                   {attendeesForCurrentSession.map((attendee) => {
                     const isCancelled = attendee.status === 'cancelado';
-                    const isWaitlisted = attendee.status === 'en_espera';
 
                     return (
                       <div
@@ -865,10 +934,6 @@ export const OrganizerDashboard: React.FC = () => {
                                 <XCircle className="w-3 h-3 text-rose-500" />
                                 Cancelado
                               </span>
-                            ) : isWaitlisted ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
-                                En espera · #{waitlistPosition(attendee, attendees)}
-                              </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                                 <CheckCircle2 className="w-3 h-3 text-emerald-500" />
@@ -880,15 +945,13 @@ export const OrganizerDashboard: React.FC = () => {
                           <p className="text-[11px] text-slate-500">{attendee.email}</p>
 
                           <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[10px] font-mono">
-                            {!isWaitlisted && (
-                              <span className={`px-2 py-0.5 rounded ${
-                                isCancelled
-                                  ? 'bg-rose-50 text-rose-600 line-through'
-                                  : 'bg-slate-100 text-slate-600'
-                              }`}>
-                                QR Token: {attendee.qrCodeToken}
-                              </span>
-                            )}
+                            <span className={`px-2 py-0.5 rounded ${
+                              isCancelled
+                                ? 'bg-rose-50 text-rose-600 line-through'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}>
+                              QR Token: {attendee.qrCodeToken}
+                            </span>
 
                             {isCancelled && (
                               <span className="text-rose-600 font-semibold flex items-center gap-1">
@@ -896,26 +959,12 @@ export const OrganizerDashboard: React.FC = () => {
                                 QR Invalidado ({attendee.cancelledAt || '20:15'})
                               </span>
                             )}
-                            {attendee.promotedAt && (
-                              <span className="text-emerald-700 font-semibold">
-                                Credencial QR emitida al promoverse
-                              </span>
-                            )}
                           </div>
                         </div>
 
-                        {/* Action Buttons: cancel, leave waitlist, or restore */}
+                        {/* Action Buttons: cancel or restore */}
                         <div className="shrink-0 flex items-center gap-2">
-                          {isWaitlisted ? (
-                            <button
-                              onClick={() => handleLeaveWaitlist(attendee)}
-                              className="px-3 py-1.5 border border-slate-200 hover:bg-slate-100 text-slate-600 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-                              title="Retirar participante de la lista de espera"
-                            >
-                              <Ban className="w-3.5 h-3.5" />
-                              <span>Salir de la Cola</span>
-                            </button>
-                          ) : isCancelled ? (
+                          {isCancelled ? (
                             <button
                               onClick={() => handleRestoreRegistration(attendee, selectedSessionForManage)}
                               className="px-3 py-1.5 border border-slate-200 hover:bg-slate-100 text-slate-600 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
