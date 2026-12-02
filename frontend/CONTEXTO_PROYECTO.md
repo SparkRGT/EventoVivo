@@ -44,7 +44,7 @@ Para gobernar el desarrollo con un equipo de 4 desarrolladores, se implementó e
 | **US-06** | Unirse a lista de espera FIFO en sesión llena | Joustin Vinces | Asigna turno secuencial (#1, #2) por orden de solicitud impidiendo registros dobles. | **En desarrollo** |
 | **US-07** | Promover automáticamente al siguiente en espera | Nikolai Molina | Al cancelarse un cupo, asciende al primero en cola FIFO y le emite su credencial QR. | **Hecho** |
 | **US-08** | Panel operativo de ocupación y asistencia | Sully Toala | Presenta aforo total, confirmados, cola de espera y asistencias QR en tiempo real. | **En desarrollo** |
-| **US-09** | Encuesta breve de satisfacción post-asistencia | Jordan Laz | Permite calificar del 1 al 5 exclusivamente a asistentes con QR validado en puerta. | **Backlog** |
+| **US-09** | Encuesta breve de satisfacción post-asistencia | Jordan Laz | Permite calificar del 1 al 5 exclusivamente a asistentes con QR validado en puerta. | **Hecho** *(Implementado en Frontend)* |
 | **US-10** | Reducir aforo o reprogramar sesión existente | Nikolai Molina | Reubica excedentes a espera prioritaria y alerta choques de horario con otras sesiones. | **En revisión** |
 
 ---
@@ -87,10 +87,12 @@ EventoVivo/
 │   │   │   └── participant/      # Vistas de Participante (Catálogo, Reservas, Credencial QR)
 │   │   │       ├── SessionCatalog.tsx
 │   │   │       ├── ReservationsView.tsx
-│   │   │       └── QRCredentialView.tsx
+│   │   │       ├── QRCredentialView.tsx
+│   │   │       └── SatisfactionSurvey.tsx  # US-09: encuesta post-asistencia
 │   │   ├── data/                 # Persistencia: sesiones, inscripciones, credenciales y check-in
 │   │   │   ├── credential.ts     # US-04: emisión/revocación de tokens QR
-│   │   │   └── checkIn.ts        # US-05: validación idempotente de ingreso
+│   │   │   ├── checkIn.ts        # US-05: validación idempotente de ingreso
+│   │   │   └── satisfaction.ts   # US-09: encuesta 1-5 para asistentes con QR válido
 │   │   ├── types/                # Modelos de Dominio tipados estrictamente
 │   │   └── utils/validation.ts   # Reglas de negocio US-00 (cupo > 0, franjas, choques)
 │   └── package.json
@@ -124,3 +126,12 @@ EventoVivo/
 4. **Puente US-04 → US-05:** `seedCredentialsFromAttendees` sincroniza los tokens del registro de asistentes del organizador hacia `eventovivo_credentials`. Al cancelar una inscripción se revoca la credencial y al restaurarla se reactiva.
 5. **Integración de UI:** La pestaña *Acreditación* del panel monta `QRScannerView`, que valida tokens reales y mantiene la bitácora de accesos; los botones de prueba usan tokens reales en lugar de resultados simulados.
 6. **Pruebas TDD:** `src/data/checkIn.test.ts` cubre primer escaneo, duplicado, reintento rápido, token falsificado, credencial revocada, múltiples sesiones por asistente y la clave compuesta.
+
+### Componente Implementado: Encuesta de Satisfacción Post-Asistencia (US-09)
+1. **Elegibilidad estricta por puerta:** `isEligibleToRate` exige un `CheckIn` en `eventovivo_checkins` para la misma `(sessionId, attendeeId)`, de modo que solo califica quien registró un QR válido en puerta (US-05).
+2. **Rango exclusivo 1–5:** `saveSatisfaction` rechaza valores no enteros o fuera de 1–5 (`invalid_rating`) y a asistentes sin check-in (`not_checked_in`).
+3. **Respuesta editable sin duplicados:** una sola encuesta por asistente y sesión; si ya existe se actualiza conservando `submittedAt` y registrando `updatedAt`.
+4. **Persistencia local (`eventovivo_satisfaction`):** guarda `sessionId`, `attendeeId`, `rating`, `comment` opcional y marcas de tiempo.
+5. **UI participante (`SatisfactionSurvey`):** estrellas 1–5 accesibles, comentario opcional, precarga de la respuesta existente y botones «Enviar»/«Actualizar encuesta».
+6. **Métrica del organizador:** la tarjeta «Satisfacción» y la sección «Estadísticas» muestran el promedio global (1 decimal) y por sesión, recalculados desde las respuestas.
+7. **Pruebas TDD:** `src/data/satisfaction.test.ts` cubre rango 1–5, rechazo sin QR, creación, edición sin duplicado, sesiones distintas, promedios y normalización del comentario.
