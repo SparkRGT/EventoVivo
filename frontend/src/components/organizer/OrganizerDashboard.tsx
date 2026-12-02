@@ -13,12 +13,8 @@ import {
   SESSIONS_UPDATED_EVENT,
   STORAGE_KEY_SESSIONS,
 } from '../../data/agendaStorage';
-<<<<<<< HEAD
-import { readCheckIns, validateCheckIn } from '../../data/checkIn';
-import { averageRating, useSatisfaction } from '../../data/satisfaction';
-=======
 import { CHECKINS_KEY, readCheckIns, validateCheckIn } from '../../data/checkIn';
->>>>>>> e84ba6af26da640a1200979351a22e988ea7601d
+import { averageRating, useSatisfaction } from '../../data/satisfaction';
 import {
   CREDENTIALS_KEY,
   reinstateCredential,
@@ -33,10 +29,15 @@ import {
   useWaitlist,
 } from '../../data/waitlistStorage';
 import {
+  updateSessionWithPriorityWaitlist,
+  type SessionScheduleUpdate,
+} from '../../data/sessionUpdateStorage';
+import {
   ENROLLMENTS_UPDATED_EVENT,
   STORAGE_KEY_ENROLLMENTS,
 } from '../../data/enrollmentStorage';
 import { CreateSessionModal } from './CreateSessionModal';
+import { EditSessionModal } from './EditSessionModal';
 import { MetricsDashboard } from './MetricsDashboard';
 import { QRScannerView } from './QRScannerView';
 import { 
@@ -48,6 +49,7 @@ import {
   Plus, 
   MapPin, 
   QrCode, 
+  ThumbsUp,
   CheckCircle2, 
   ChevronLeft, 
   ChevronRight,
@@ -280,6 +282,7 @@ export const OrganizerDashboard: React.FC = () => {
 
   // Modal State for Crear Sesión
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [sessionToEdit, setSessionToEdit] = useState<SessionItem | null>(null);
 
   // Modal State for Cancelar Inscripción y Liberar Cupo
   const [selectedSessionForManage, setSelectedSessionForManage] = useState<SessionItem | null>(null);
@@ -287,12 +290,8 @@ export const OrganizerDashboard: React.FC = () => {
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [bannerIsError, setBannerIsError] = useState(false);
 
-<<<<<<< HEAD
-  // Metrics: satisfacción calculada a partir de las encuestas US-09
-=======
   const totalCapacity = sessions.reduce((total, session) => total + session.capacity, 0);
   const totalReserved = sessions.reduce((total, session) => total + session.reserved, 0);
->>>>>>> e84ba6af26da640a1200979351a22e988ea7601d
   const metrics: RealtimeMetrics = {
     totalOccupancyPercentage:
       totalCapacity > 0 ? Math.round((totalReserved / totalCapacity) * 100) : 0,
@@ -301,6 +300,57 @@ export const OrganizerDashboard: React.FC = () => {
     waitlistCount: waitlist.length,
     satisfactionScore: Number(averageRating(satisfactionResponses).toFixed(1)),
   };
+  const satisfactionOverview = (
+    <section className="bg-white rounded-2xl border border-slate-100 shadow-xs p-5 space-y-3">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+          <ThumbsUp className="w-4 h-4 text-sky-600" />
+          Satisfacción por sesión (US-09)
+        </h3>
+        <span className="text-xs text-slate-500">
+          {satisfactionResponses.length} respuestas · Promedio global{' '}
+          {averageRating(satisfactionResponses).toFixed(1)} ★
+        </span>
+      </div>
+
+      <div className="divide-y divide-slate-100">
+        {sessions.map((session) => {
+          const sessionResponses = satisfactionResponses.filter(
+            (response) => response.sessionId === session.id
+          );
+          const average = averageRating(sessionResponses);
+          return (
+            <div
+              key={session.id}
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-3"
+            >
+              <div>
+                <p className="text-xs font-semibold text-slate-900">{session.name}</p>
+                <p className="text-[11px] text-slate-500">
+                  {session.date} · {session.location}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <span
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                    sessionResponses.length > 0
+                      ? 'bg-sky-50 text-sky-700'
+                      : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {average.toFixed(1)} ★
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  {sessionResponses.length}{' '}
+                  {sessionResponses.length === 1 ? 'respuesta' : 'respuestas'}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
 
   // Handler for creating a session with local persistence
   const handleSaveSession = (newSessionData: Omit<SessionItem, 'id' | 'reserved' | 'status'>) => {
@@ -318,6 +368,34 @@ export const OrganizerDashboard: React.FC = () => {
     setTimeout(() => {
       setSuccessBanner(null);
     }, 6000);
+  };
+
+  const handleUpdateSession = (
+    sessionId: string,
+    update: SessionScheduleUpdate
+  ) => {
+    const result = updateSessionWithPriorityWaitlist(sessionId, update);
+    if (!result.success || !result.session) {
+      setBannerIsError(true);
+      setSuccessBanner(result.message);
+      return result;
+    }
+
+    const updatedSession = result.session;
+    setSessions((previous) =>
+      previous.map((session) =>
+        session.id === sessionId ? updatedSession : session
+      )
+    );
+    setSelectedSessionForManage((current) =>
+      current?.id === sessionId ? updatedSession : current
+    );
+    setBannerIsError(false);
+    const conflictMessage = result.scheduleConflicts?.length
+      ? ` Advertencia de horario con: ${result.scheduleConflicts.join(', ')}.`
+      : '';
+    setSuccessBanner(`${result.message}${conflictMessage}`);
+    return result;
   };
 
   // Open manage modal for a session
@@ -626,12 +704,15 @@ export const OrganizerDashboard: React.FC = () => {
               lastFeedback={lastScan}
             />
           ) : activeNav === 'estadisticas' ? (
-            <MetricsDashboard
-              sessions={sessions}
-              waitlist={waitlist}
-              checkIns={checkIns}
-              attendees={attendees}
-            />
+            <>
+              <MetricsDashboard
+                sessions={sessions}
+                waitlist={waitlist}
+                checkIns={checkIns}
+                attendees={attendees}
+              />
+              {satisfactionOverview}
+            </>
           ) : (
             <>
           {/* Section: Métricas de tiempo real */}
@@ -703,13 +784,8 @@ export const OrganizerDashboard: React.FC = () => {
                   <span className="text-[11px] font-medium text-slate-500 block">
                     Sesiones Programadas
                   </span>
-<<<<<<< HEAD
-                  <div className="text-2xl font-black text-slate-900 mt-0.5 flex items-center gap-1">
-                    {metrics.satisfactionScore.toFixed(1)} <span className="text-amber-400 text-lg">★</span>
-=======
                   <div className="text-2xl font-black text-slate-900 mt-0.5">
                     {sessions.length}
->>>>>>> e84ba6af26da640a1200979351a22e988ea7601d
                   </div>
                 </div>
                 <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-100 flex items-center justify-center text-sky-600">
@@ -718,58 +794,6 @@ export const OrganizerDashboard: React.FC = () => {
               </div>
             </div>
           </div>
-
-          {activeNav === 'estadisticas' && (
-            <section className="bg-white rounded-2xl border border-slate-100 shadow-xs p-5 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <ThumbsUp className="w-4 h-4 text-sky-600" />
-                  Satisfacción por sesión (US-09)
-                </h3>
-                <span className="text-xs text-slate-500">
-                  {satisfactionResponses.length} respuestas · Promedio global{' '}
-                  {averageRating(satisfactionResponses).toFixed(1)} ★
-                </span>
-              </div>
-
-              <div className="divide-y divide-slate-100">
-                {sessions.map((session) => {
-                  const sessionResponses = satisfactionResponses.filter(
-                    (response) => response.sessionId === session.id
-                  );
-                  const average = averageRating(sessionResponses);
-                  return (
-                    <div
-                      key={session.id}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-3"
-                    >
-                      <div>
-                        <p className="text-xs font-semibold text-slate-900">{session.name}</p>
-                        <p className="text-[11px] text-slate-500">
-                          {session.date} · {session.location}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-                            sessionResponses.length > 0
-                              ? 'bg-sky-50 text-sky-700'
-                              : 'bg-slate-100 text-slate-500'
-                          }`}
-                        >
-                          {average.toFixed(1)} ★
-                        </span>
-                        <span className="text-[11px] text-slate-500">
-                          {sessionResponses.length}{' '}
-                          {sessionResponses.length === 1 ? 'respuesta' : 'respuestas'}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
 
           {activeNav === 'espera' && (
             <section className="bg-white rounded-2xl border border-slate-100 shadow-xs p-5 space-y-3">
@@ -785,7 +809,13 @@ export const OrganizerDashboard: React.FC = () => {
                 </p>
               ) : (
                 <div className="divide-y divide-slate-100">
-                  {[...waitlist].sort((a, b) => a.seq - b.seq).map((entry) => {
+                  {[...waitlist]
+                    .sort(
+                      (a, b) =>
+                        Number(Boolean(b.priority)) - Number(Boolean(a.priority)) ||
+                        a.seq - b.seq
+                    )
+                    .map((entry) => {
                     const session = sessions.find((item) => item.id === entry.sessionId);
                     return (
                       <div
@@ -802,7 +832,7 @@ export const OrganizerDashboard: React.FC = () => {
                         </div>
                         <div className="flex items-center gap-3">
                           <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700">
-                            FIFO · #{entry.position}
+                            {entry.priority ? 'Prioritaria' : 'FIFO'} · #{entry.position}
                           </span>
                           {session && (
                             <button
@@ -887,13 +917,22 @@ export const OrganizerDashboard: React.FC = () => {
                           </span>
                         </td>
                         <td className="py-3 pl-2 text-right">
-                          <button 
-                            onClick={() => handleOpenManage(session)}
-                            className="px-3 py-1 rounded-lg text-[11px] font-medium border border-slate-200 hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
-                            title="Ver participantes y cancelar inscripción"
-                          >
-                            Editar Sesión
-                          </button>
+                          <div className="flex flex-wrap justify-end gap-1.5">
+                            <button
+                              onClick={() => setSessionToEdit(session)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-indigo-200 hover:bg-indigo-50 text-indigo-700 transition-colors cursor-pointer"
+                              title="Reducir aforo o reprogramar la sesión"
+                            >
+                              Aforo / horario
+                            </button>
+                            <button
+                              onClick={() => handleOpenManage(session)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-slate-200 hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+                              title="Ver participantes y cancelar inscripción"
+                            >
+                              Inscripciones
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -970,6 +1009,15 @@ export const OrganizerDashboard: React.FC = () => {
         onSaveSession={handleSaveSession}
         existingSessions={sessions}
       />
+
+      {sessionToEdit && (
+        <EditSessionModal
+          session={sessionToEdit}
+          existingSessions={sessions}
+          onClose={() => setSessionToEdit(null)}
+          onSave={(update) => handleUpdateSession(sessionToEdit.id, update)}
+        />
+      )}
 
       {/* Modal: Gestión de Inscritos, Cancelar Inscripción, Invalidar QR y Liberar Cupo */}
       {selectedSessionForManage && (

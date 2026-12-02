@@ -47,6 +47,7 @@ export interface WaitlistEntry {
   id: string;
   seq: number;
   position: number;
+  priority?: boolean;
   sessionId: string;
   sessionName: string;
   date: string;

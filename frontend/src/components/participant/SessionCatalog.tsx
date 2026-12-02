@@ -236,7 +236,11 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {[...waitlist]
-              .sort((a, b) => a.position - b.position)
+            .sort(
+              (a, b) =>
+                Number(Boolean(b.priority)) - Number(Boolean(a.priority)) ||
+                a.seq - b.seq
+            )
               .map((entry) => (
                 <div
                   key={entry.id}
@@ -247,7 +251,7 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
                       {entry.sessionName}
                     </p>
                     <span className="shrink-0 text-[11px] font-semibold text-amber-700 bg-white border border-amber-200 rounded-full px-2 py-0.5">
-                      Turno #{entry.position}
+                      {entry.priority ? 'Prioritaria' : 'Turno'} · #{entry.position}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600">
@@ -316,7 +320,11 @@ export const SessionCatalog: React.FC<SessionCatalogProps> = ({ sessions }) => {
             const conflict = isEnrolled ? null : findScheduleConflict(session, enrollments);
             const sessionQueue = waitlist
               .filter((entry) => entry.sessionId === session.id)
-              .sort((a, b) => a.seq - b.seq);
+              .sort(
+                (a, b) =>
+                  Number(Boolean(b.priority)) - Number(Boolean(a.priority)) ||
+                  a.seq - b.seq
+              );
             const myWaitEntry = waitlistedSessionIds.has(session.id)
               ? sessionQueue[0]
               : undefined;

@@ -71,11 +71,14 @@ function writeWaitlist(entries: WaitlistEntry[]): void {
   window.dispatchEvent(new Event(WAITLIST_UPDATED_EVENT));
 }
 
-/** Cola FIFO de una sesión: ordenada por turno (seq) ascendente. */
+/** Prioriza las entradas trasladadas por reducción de aforo y preserva su FIFO. */
 function sessionWaitlist(entries: WaitlistEntry[], sessionId: string): WaitlistEntry[] {
   return entries
     .filter((entry) => entry.sessionId === sessionId)
-    .sort((a, b) => a.seq - b.seq);
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.priority)) - Number(Boolean(a.priority)) || a.seq - b.seq
+    );
 }
 
 function createId(): string {
@@ -212,7 +215,7 @@ export interface WaitlistPromotionResult {
   enrollment?: Enrollment;
 }
 
-/** Promueve y retira el turno más antiguo, emitiendo su credencial QR. */
+/** Promueve y retira el turno más prioritario, emitiendo su credencial QR. */
 export function promoteNextWaitlist(sessionId: string): WaitlistPromotionResult {
   const lockOwner = createLockOwner('waitlist-promotion');
   if (!acquireStorageLock(STORAGE_KEY_ENROLLMENT_LOCK, lockOwner)) {
@@ -271,10 +274,7 @@ export function promoteNextWaitlist(sessionId: string): WaitlistPromotionResult 
           : item
       );
 
-    localStorage.setItem(
-      STORAGE_KEY_ENROLLMENTS,
-      JSON.stringify(updatedEnrollments)
-    );
+    localStorage.setItem(STORAGE_KEY_ENROLLMENTS, JSON.stringify(updatedEnrollments));
     window.dispatchEvent(new Event(ENROLLMENTS_UPDATED_EVENT));
     writeWaitlist(updatedWaitlist);
     publishSessionsUpdated();

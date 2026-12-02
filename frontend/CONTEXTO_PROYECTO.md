@@ -45,7 +45,7 @@ Para gobernar el desarrollo con un equipo de 4 desarrolladores, se implementó e
 | **US-07** | Promover automáticamente al siguiente en espera | Nikolai Molina | Al cancelarse un cupo, asciende al primero en cola FIFO y le emite su credencial QR. | **Hecho** |
 | **US-08** | Panel operativo de ocupación y asistencia | Sully Toala | Presenta aforo total, confirmados, cola de espera y asistencias QR en tiempo real. | **En desarrollo** |
 | **US-09** | Encuesta breve de satisfacción post-asistencia | Jordan Laz | Permite calificar del 1 al 5 exclusivamente a asistentes con QR validado en puerta. | **Hecho** *(Implementado en Frontend)* |
-| **US-10** | Reducir aforo o reprogramar sesión existente | Nikolai Molina | Reubica excedentes a espera prioritaria y alerta choques de horario con otras sesiones. | **En revisión** |
+| **US-10** | Reducir aforo o reprogramar sesión existente | Nikolai Molina | Reubica excedentes a espera prioritaria y alerta choques de horario con otras sesiones. | **Hecho** *(Implementado en Frontend)* |
 
 ---
 
@@ -126,6 +126,13 @@ EventoVivo/
 4. **Puente US-04 → US-05:** `seedCredentialsFromAttendees` sincroniza los tokens del registro de asistentes del organizador hacia `eventovivo_credentials`. Al cancelar una inscripción se revoca la credencial y al restaurarla se reactiva.
 5. **Integración de UI:** La pestaña *Acreditación* del panel monta `QRScannerView`, que valida tokens reales y mantiene la bitácora de accesos; los botones de prueba usan tokens reales en lugar de resultados simulados.
 6. **Pruebas TDD:** `src/data/checkIn.test.ts` cubre primer escaneo, duplicado, reintento rápido, token falsificado, credencial revocada, múltiples sesiones por asistente y la clave compuesta.
+
+### Historia de Usuario US-10 (Aforo y reprogramación)
+1. **Edición de sesión:** El organizador puede actualizar el aforo, fecha, horario y ubicación de una sesión existente.
+2. **Aforo reducido:** Si las inscripciones superan el nuevo aforo, se conservan las más antiguas y las restantes se trasladan a la cola prioritaria, delante de los turnos FIFO regulares. Sus credenciales vigentes se revocan y no se desplaza a quien ya registró asistencia.
+3. **Choques de horario:** Se advierten otras sesiones que coinciden en horario; los solapamientos en la misma sala se rechazan.
+4. **Sincronización:** Los datos de agenda, inscripciones y cola se actualizan de forma coordinada bajo el cerrojo compartido de inscripciones. Si los contadores no permiten identificar cada excedente con seguridad, la operación se rechaza sin modificar datos.
+5. **Pruebas:** `npm test` verifica prioridad frente a FIFO, revocación de credenciales, conservación de asistentes antiguos, alertas de horario y protección de asistentes ya acreditados.
 
 ### Componente Implementado: Encuesta de Satisfacción Post-Asistencia (US-09)
 1. **Elegibilidad estricta por puerta:** `isEligibleToRate` exige un `CheckIn` en `eventovivo_checkins` para la misma `(sessionId, attendeeId)`, de modo que solo califica quien registró un QR válido en puerta (US-05).
