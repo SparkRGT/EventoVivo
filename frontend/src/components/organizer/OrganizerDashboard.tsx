@@ -1,18 +1,22 @@
 import React, { useState, useEffect } from 'react';
-import type { SessionItem, QRScanAccess, RealtimeMetrics } from '../../types/organizer';
+import type { SessionItem, QRScanAccess } from '../../types/organizer';
 import type { QRScanResult } from '../../types';
 import {
   DEFAULT_SESSIONS,
+  readSessionsFromStorage,
   publishSessionsUpdated,
+  SESSIONS_UPDATED_EVENT,
   STORAGE_KEY_SESSIONS,
 } from '../../data/agendaStorage';
-import { readCheckIns, validateCheckIn } from '../../data/checkIn';
+import { CHECKINS_KEY, readCheckIns, validateCheckIn } from '../../data/checkIn';
+import { useWaitlist } from '../../data/waitlistStorage';
 import {
   reinstateCredential,
   revokeCredentialByAttendee,
   seedCredentialsFromAttendees,
 } from '../../data/credential';
 import { CreateSessionModal } from './CreateSessionModal';
+import { MetricsDashboard } from './MetricsDashboard';
 import { QRScannerView } from './QRScannerView';
 import { 
   Calendar, 
@@ -22,7 +26,6 @@ import {
   Bell, 
   Plus, 
   MapPin, 
-  ThumbsUp, 
   QrCode, 
   CheckCircle2, 
   ChevronLeft, 
@@ -139,6 +142,7 @@ export const OrganizerDashboard: React.FC = () => {
     }
     return DEFAULT_ATTENDEES;
   });
+  const waitlist = useWaitlist();
 
   // Sync attendees to localStorage
   useEffect(() => {
@@ -178,7 +182,18 @@ export const OrganizerDashboard: React.FC = () => {
       gatekeeper: 'Terminal Web QR',
     }))
   );
+  const [checkIns, setCheckIns] = useState(() => readCheckIns(localStorage));
   const [lastScan, setLastScan] = useState<QRScanResult | null>(null);
+
+  useEffect(() => {
+    const syncCheckIns = () => setCheckIns(readCheckIns(localStorage));
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === CHECKINS_KEY) syncCheckIns();
+    };
+
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
 
   // Puente US-04 → US-05: credenciales para los asistentes confirmados del panel
   useEffect(() => {
@@ -219,6 +234,10 @@ export const OrganizerDashboard: React.FC = () => {
 
     setLastScan(scan);
     setScanLog((prev) => [scan, ...prev]);
+    const newCheckIn = result.checkIn;
+    if (result.status === 'valid' && newCheckIn) {
+      setCheckIns((prev) => [...prev, newCheckIn]);
+    }
   };
 
   // Sync sessions to localStorage whenever they change
@@ -231,6 +250,25 @@ export const OrganizerDashboard: React.FC = () => {
     }
   }, [sessions]);
 
+  useEffect(() => {
+    const syncSessions = () => {
+      const storedSessions = readSessionsFromStorage();
+      setSessions((current) =>
+        JSON.stringify(current) === JSON.stringify(storedSessions) ? current : storedSessions
+      );
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === STORAGE_KEY_SESSIONS) syncSessions();
+    };
+
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener(SESSIONS_UPDATED_EVENT, syncSessions);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener(SESSIONS_UPDATED_EVENT, syncSessions);
+    };
+  }, []);
+
   // Modal State for Crear Sesión
   const [isModalOpen, setIsModalOpen] = useState(false);
 
@@ -239,13 +277,14 @@ export const OrganizerDashboard: React.FC = () => {
 
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
 
-  // All metrics initialized to 0
-  const metrics: RealtimeMetrics = {
-    totalOccupancyPercentage: 0,
-    qrAttendanceCurrent: 0,
-    qrAttendanceTotal: 0,
-    waitlistCount: 0,
-    satisfactionScore: 0.0,
+  const totalCapacity = sessions.reduce((total, session) => total + session.capacity, 0);
+  const totalReserved = sessions.reduce((total, session) => total + session.reserved, 0);
+  const metrics = {
+    totalOccupancyPercentage:
+      totalCapacity > 0 ? Math.round((totalReserved / totalCapacity) * 100) : 0,
+    qrAttendanceCurrent: checkIns.length,
+    qrAttendanceTotal: totalReserved,
+    waitlistCount: waitlist.length,
   };
 
   // Handler for creating a session with local persistence
@@ -530,9 +569,16 @@ export const OrganizerDashboard: React.FC = () => {
               demoToken={demoToken}
               lastFeedback={lastScan}
             />
+          ) : activeNav === 'estadisticas' ? (
+            <MetricsDashboard
+              sessions={sessions}
+              waitlist={waitlist}
+              checkIns={checkIns}
+              attendees={attendees}
+            />
           ) : (
             <>
-          {/* Section: Métricas de tiempo real (todas en 0) */}
+          {/* Section: Métricas de tiempo real */}
           <div>
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-sm font-bold text-slate-800">
@@ -547,9 +593,9 @@ export const OrganizerDashboard: React.FC = () => {
               </button>
             </div>
 
-            {/* 4 Metric Cards in 0 */}
+            {/* Live metric cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-              {/* 1. Ocupación Total: 0% */}
+              {/* 1. Ocupación Total */}
               <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-xs flex items-center justify-between">
                 <div>
                   <span className="text-[11px] font-medium text-slate-500 block">
@@ -565,7 +611,7 @@ export const OrganizerDashboard: React.FC = () => {
                 </div>
               </div>
 
-              {/* 2. Asistencias QR: 0/0 */}
+              {/* 2. Asistencias QR */}
               <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-xs flex items-center justify-between">
                 <div>
                   <span className="text-[11px] font-medium text-slate-500 block">
@@ -580,7 +626,7 @@ export const OrganizerDashboard: React.FC = () => {
                 </div>
               </div>
 
-              {/* 3. En Lista de Espera: 0 */}
+              {/* 3. En Lista de Espera */}
               <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-xs flex items-center justify-between">
                 <div>
                   <span className="text-[11px] font-medium text-slate-500 block">
@@ -595,18 +641,18 @@ export const OrganizerDashboard: React.FC = () => {
                 </div>
               </div>
 
-              {/* 4. Satisfacción: 0.0 ★ */}
+              {/* 4. Sesiones Programadas */}
               <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-xs flex items-center justify-between">
                 <div>
                   <span className="text-[11px] font-medium text-slate-500 block">
-                    Satisfacción
+                    Sesiones Programadas
                   </span>
-                  <div className="text-2xl font-black text-slate-900 mt-0.5 flex items-center gap-1">
-                    {metrics.satisfactionScore} <span className="text-amber-400 text-lg">★</span>
+                  <div className="text-2xl font-black text-slate-900 mt-0.5">
+                    {sessions.length}
                   </div>
                 </div>
                 <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-100 flex items-center justify-center text-sky-600">
-                  <ThumbsUp className="w-4 h-4" />
+                  <Calendar className="w-4 h-4" />
                 </div>
               </div>
             </div>
