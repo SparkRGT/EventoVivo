@@ -12,6 +12,7 @@ import {
   STORAGE_KEY_SESSIONS,
 } from '../../data/agendaStorage';
 import { readCheckIns, validateCheckIn } from '../../data/checkIn';
+import { averageRating, useSatisfaction } from '../../data/satisfaction';
 import {
   CREDENTIALS_KEY,
   reinstateCredential,
@@ -144,6 +145,7 @@ export const OrganizerDashboard: React.FC = () => {
     return DEFAULT_ATTENDEES;
   });
   const waitlist = useWaitlist();
+  const satisfactionResponses = useSatisfaction();
 
   // Sync attendees to localStorage
   useEffect(() => {
@@ -245,13 +247,13 @@ export const OrganizerDashboard: React.FC = () => {
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [bannerIsError, setBannerIsError] = useState(false);
 
-  // All metrics initialized to 0
+  // Metrics: satisfacción calculada a partir de las encuestas US-09
   const metrics: RealtimeMetrics = {
     totalOccupancyPercentage: 0,
     qrAttendanceCurrent: 0,
     qrAttendanceTotal: 0,
     waitlistCount: waitlist.length,
-    satisfactionScore: 0.0,
+    satisfactionScore: Number(averageRating(satisfactionResponses).toFixed(1)),
   };
 
   // Handler for creating a session with local persistence
@@ -649,7 +651,7 @@ export const OrganizerDashboard: React.FC = () => {
                     Satisfacción
                   </span>
                   <div className="text-2xl font-black text-slate-900 mt-0.5 flex items-center gap-1">
-                    {metrics.satisfactionScore} <span className="text-amber-400 text-lg">★</span>
+                    {metrics.satisfactionScore.toFixed(1)} <span className="text-amber-400 text-lg">★</span>
                   </div>
                 </div>
                 <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-100 flex items-center justify-center text-sky-600">
@@ -658,6 +660,58 @@ export const OrganizerDashboard: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {activeNav === 'estadisticas' && (
+            <section className="bg-white rounded-2xl border border-slate-100 shadow-xs p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <ThumbsUp className="w-4 h-4 text-sky-600" />
+                  Satisfacción por sesión (US-09)
+                </h3>
+                <span className="text-xs text-slate-500">
+                  {satisfactionResponses.length} respuestas · Promedio global{' '}
+                  {averageRating(satisfactionResponses).toFixed(1)} ★
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {sessions.map((session) => {
+                  const sessionResponses = satisfactionResponses.filter(
+                    (response) => response.sessionId === session.id
+                  );
+                  const average = averageRating(sessionResponses);
+                  return (
+                    <div
+                      key={session.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-3"
+                    >
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900">{session.name}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {session.date} · {session.location}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                            sessionResponses.length > 0
+                              ? 'bg-sky-50 text-sky-700'
+                              : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {average.toFixed(1)} ★
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          {sessionResponses.length}{' '}
+                          {sessionResponses.length === 1 ? 'respuesta' : 'respuestas'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {activeNav === 'espera' && (
             <section className="bg-white rounded-2xl border border-slate-100 shadow-xs p-5 space-y-3">
